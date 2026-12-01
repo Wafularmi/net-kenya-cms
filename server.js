@@ -11107,8 +11107,20 @@ return json(res, 200, result);
         // access the certificates store (coordinators generate these documents
         // themselves). Per-country OFF flags are enforced server-side on writes.
         const certCapableRead = !!user && canAccessStore(user, 'certificates', 'GET');
+        // A role's own tab-access map must always be readable by that role.
+        // Otherwise switching OFF the assistant's Settings tab would stop the
+        // assistant from loading assistantAccess at all, and every hidden tab
+        // would silently reappear in their sidebar.
+        const assistantAccess = user && user.role === 'assistant' ? settingValue('assistantAccess') : null;
+        const ownAccessRead = req.method === 'GET' && store === 'settings' && !!user && (
+            (user.role === 'assistant' && key === 'assistantAccess') ||
+            // The Audit screen needs its prune defaults even when the
+            // assistant's Settings tab is switched off.
+            (user.role === 'assistant' && key === 'audit' && assistantAccess && assistantAccess.audit !== false) ||
+            (user.role === 'admin' && !user.isOwner && user.role !== 'owner' && key === 'adminAccess')
+        );
         const settingsReadExempt = req.method === 'GET' && store === 'settings' && (
-            key === 'branding' || key === 'academic' ||
+            key === 'branding' || key === 'academic' || ownAccessRead ||
             (certCapableRead && (key === 'completionPdfConfig' || key === 'diplomaPdfConfig' || key === 'documentGenFlags'))
         );
         if (!studentSelfTerms && !settingsReadExempt && !canAccessStore(user, store, req.method)) {

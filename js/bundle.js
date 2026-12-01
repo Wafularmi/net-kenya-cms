@@ -3345,12 +3345,13 @@ async function showApp(user) {
     // for the access cache, which is loaded asynchronously — rebuild after load
     // so their tabs reflect the real permissions immediately instead of a stale
     // default.
+    let _accessReady = Promise.resolve();
     if (user.role === 'assistant') {
-        initAssistantAccessCache().then(() => buildNavigation(user)).catch(() => {});
+        _accessReady = initAssistantAccessCache().then(() => buildNavigation(user)).catch(() => {});
     } else if (user.role === 'coordinator') {
-        initCoordinatorAccessCache().then(() => buildNavigation(user)).catch(() => {});
+        _accessReady = initCoordinatorAccessCache().then(() => buildNavigation(user)).catch(() => {});
     } else if (user.role === 'admin') {
-        initAdminAccessCache().then(() => buildNavigation(user)).catch(() => {});
+        _accessReady = initAdminAccessCache().then(() => buildNavigation(user)).catch(() => {});
     }
     buildNavigation(user);
     const msgBtn = document.querySelector('[onclick*="showScreen.*messages"]') || document.querySelector('[onclick="showScreen(\'messages\')"]');
@@ -3374,27 +3375,34 @@ async function showApp(user) {
     _setDateValue('audit-from', new Date(Date.now() - 30 * 86400000).toISOString().split('T')[0]);
     _setDateValue('audit-to', new Date().toISOString().split('T')[0]);
     if (user.role !== 'student') {
-        // Staff screens are warmed in the background as before.
-        renderDashboard().catch(() => {});
-        renderStudents().catch(() => {});
-        renderCourses().catch(() => {});
-        renderStaff().catch(() => {});
-        renderFinance().catch(() => {});
-        renderPayroll().catch(() => {});
-        renderLibrary().catch(() => {});
-        renderEvents().catch(() => {});
-        renderHostels().catch(() => {});
-        renderInventory().catch(() => {});
-        renderAlumni().catch(() => {});
-        renderExams().catch(() => {});
-        renderWhatsAppTemplates().catch(() => {});
-        renderWhatsAppLog().catch(() => {});
-        renderTickets().catch(() => {});
-        updateTicketBadge().catch(() => {});
-        renderStudyCenters().catch(() => {});
-        renderUsers().catch(() => {});
-        renderGradRequirements().catch(() => {});
-        renderAudit().catch(() => {});
+        // Only warm screens the role can actually open. Warming every staff
+        // screen produced a burst of 403s (and wasted requests) once the
+        // owner's tab toggles started being honoured. Wait for the access map
+        // so the permission check reflects the real, saved toggles.
+        _accessReady.then(() => {
+            const perms = getRolePermissions(user.role, user);
+            const warm = (tab, fn) => { if (perms.includes(tab)) fn().catch(() => {}); };
+            warm('dashboard', renderDashboard);
+            warm('students', renderStudents);
+            warm('courses', renderCourses);
+            warm('staff', renderStaff);
+            warm('finance', renderFinance);
+            warm('finance', renderPayroll);
+            warm('library', renderLibrary);
+            warm('events', renderEvents);
+            warm('hostel', renderHostels);
+            warm('inventory', renderInventory);
+            warm('alumni', renderAlumni);
+            warm('exams', renderExams);
+            warm('whatsapp', renderWhatsAppTemplates);
+            warm('whatsapp', renderWhatsAppLog);
+            warm('tickets', renderTickets);
+            warm('tickets', updateTicketBadge);
+            warm('regions', renderStudyCenters);
+            warm('staff', renderUsers);
+            warm('certificates', renderGradRequirements);
+            warm('audit', renderAudit);
+        });
     } else {
         // Students only need their own Hub data and nav badges. Firing every
         // admin/staff screen here produced a burst of 403s and delayed the Hub.
@@ -25729,14 +25737,24 @@ function setAssistantAccessAll(on) {
     document.querySelectorAll('#assistant-access-toggles input[type="checkbox"]').forEach(cb => cb.checked = on);
 }
 async function saveAssistantAccess() {
-    const toggles = document.querySelectorAll('#assistant-access-toggles input[type="checkbox"]');
-    const s = { key: 'assistantAccess' };
+    const status = document.getElementById('assistant-access-status');
+    const toggles = document.querySelectorAll('#assistant-access-toggles input[type="checkbox"][data-tab]');
+    // The toggles are rendered asynchronously when Settings opens. Saving
+    // before they exist used to write "true" for EVERY tab, silently undoing
+    // the owner's choices. Never save an empty/unrendered grid.
+    if (!toggles.length) {
+        if (status) { status.textContent = 'Controls are still loading — nothing was saved.'; status.style.color = 'var(--danger)'; }
+        showToast('Assistant access controls are still loading; nothing was saved.', { type: 'warning' });
+        return;
+    }
+    // Start from the last saved map so tabs missing from this render keep their
+    // previous value instead of being silently enabled.
+    const s = Object.assign({ key: 'assistantAccess' }, _assistantAccessCache || {});
     toggles.forEach(cb => { s[cb.dataset.tab] = cb.checked; });
-    // Ensure all tabs have explicit value
+    // Ensure all tabs have an explicit value.
     ASSISTANT_TABS.forEach(tab => { if (s[tab] === undefined) s[tab] = true; });
     await dbPut('settings', s);
     _assistantAccessCache = s;
-    const status = document.getElementById('assistant-access-status');
     if (status) { status.textContent = '✓ Saved'; status.style.color = 'var(--success)'; setTimeout(() => status.textContent = '', 2000); }
     showToast('Assistant access saved!'); logAudit('updated', 'assistant-access', s);
 }
@@ -25769,8 +25787,14 @@ function setAdminAccessAll(on) {
 }
 async function saveAdminAccess() {
     const status = document.getElementById('admin-access-status');
-    const toggles = document.querySelectorAll('#admin-access-toggles input[type="checkbox"]');
-    const s = { key: 'adminAccess' };
+    const toggles = document.querySelectorAll('#admin-access-toggles input[type="checkbox"][data-tab]');
+    // See saveAssistantAccess: an unrendered grid must never be saved as all-ON.
+    if (!toggles.length) {
+        if (status) { status.textContent = 'Controls are still loading — nothing was saved.'; status.style.color = 'var(--danger)'; }
+        showToast('Administrator access controls are still loading; nothing was saved.', { type: 'warning' });
+        return;
+    }
+    const s = Object.assign({ key: 'adminAccess' }, _adminAccessCache || {});
     toggles.forEach(cb => { s[cb.dataset.tab] = cb.checked; });
     ADMIN_ACCESS_TABS.forEach(tab => { if (s[tab] === undefined) s[tab] = true; });
     try {
