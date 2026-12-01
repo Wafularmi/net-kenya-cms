@@ -3362,8 +3362,8 @@ const PUBLIC_SETTING_KEYS = new Set(['branding', 'academic', 'maintenance']);
 // the registrar/dean/director signature images, the college stamp and the
 // tax PIN. They are used on transcripts, diplomas and receipts - staff only.
 const PRIVATE_BRANDING_FIELDS = new Set([
-    'sig_registrar', 'sig_dean', 'sig_director', 'college_stamp', 'collegeStamp',
-    'kraPin', 'paidSignature', 'receivedSignature', 'stamp', 'sig_stamp'
+    'sig_registrar', 'sig_dean', 'sig_director', 'sig_finance', 'college_stamp', 'collegeStamp',
+    'kraPin', 'paidSignature', 'receivedSignature', 'stamp', 'sig_stamp', 'signatureLayout'
 ]);
 
 // Study-centre and region rows are needed by the public registration form.
@@ -3433,7 +3433,7 @@ function publicBrandingImageUrl(key, rec) {
 }
 function lightBrandingView(rec) {
     if (!rec || typeof rec !== 'object') return rec;
-    const drop = new Set(['schoolSeal', 'officialSeal', 'sig_registrar', 'sig_dean', 'sig_director', 'college_stamp', 'collegeStamp', 'signaturePrefs', 'partner1Logo', 'partner2Logo', 'kraPin', 'paidSignature', 'receivedSignature', 'stamp', 'sig_stamp']);
+    const drop = new Set(['schoolSeal', 'officialSeal', 'sig_registrar', 'sig_dean', 'sig_director', 'sig_finance', 'college_stamp', 'collegeStamp', 'signaturePrefs', 'signatureLayout', 'partner1Logo', 'partner2Logo', 'kraPin', 'paidSignature', 'receivedSignature', 'stamp', 'sig_stamp']);
     const apply = (src) => {
         const dst = Object.assign({}, src);
         drop.forEach(k => { try { delete dst[k]; } catch (e) {} });

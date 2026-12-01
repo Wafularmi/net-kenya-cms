@@ -19,7 +19,9 @@ const { spawnSync } = require('child_process');
 const ROOT = path.resolve(__dirname, '..');
 const TERSER_VERSION = '5.51.2';
 const TARGETS = [
+    { src: 'js/signature-studio.js', out: 'js/signature-studio.min.js' },
     { src: 'js/bundle.js', out: 'js/bundle.min.js' },
+    { src: 'js/admin-pdf.js', out: 'js/admin-pdf.min.js' },
     { src: 'js/student-hub.js', out: 'js/student-hub.min.js' }
 ];
 

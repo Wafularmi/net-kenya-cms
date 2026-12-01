@@ -1198,6 +1198,36 @@ function shouldShowSignature(title, branding, docType) {
     }
 }
 
+// Global per-role fine-tuning saved from Signature Studio. Applied to every
+// generated document so one adjustment stays consistent across letters,
+// transcripts, fee statements, vouchers and ID cards.
+function signatureLayoutFor(role, branding) {
+    try {
+        const all = branding && branding.signatureLayout;
+        return (all && all[role]) || null;
+    } catch (e) { return null; }
+}
+function signatureStyleFor(role, branding) {
+    const l = signatureLayoutFor(role, branding);
+    if (!l) return '';
+    const x = Number(l.x) || 0;
+    const y = Number(l.y) || 0;
+    const scale = Number(l.scale) || 100;
+    const rotation = Number(l.rotation) || 0;
+    const parts = ['transform-origin:center;'];
+    if (x || y || scale !== 100 || rotation) parts.push(`transform:translate(${x}px,${y}px) rotate(${rotation}deg) scale(${scale / 100});`);
+    return parts.join('');
+}
+const SIGNATURE_ROLE_TITLES = {
+    registrar: 'Registrar', dean: 'Academic Dean',
+    director: 'Director / Principal', finance: 'Finance Officer'
+};
+function signatureImg(role, branding, cls, alt, srcOverride) {
+    const src = srcOverride || getRoleSignature(SIGNATURE_ROLE_TITLES[role] || role, branding);
+    if (!src) return '';
+    return `<img src="${src}" class="${cls}" alt="${alt}" style="${signatureStyleFor(role, branding)}">`;
+}
+
 function getSealOrStampHtml(branding, position = 'between-signatures') {
     if (!branding) return '';
     const use = branding.useSealOrStamp || 'stamp';
@@ -1205,10 +1235,10 @@ function getSealOrStampHtml(branding, position = 'between-signatures') {
     const seal = branding.schoolSeal || branding.officialSeal;
     const parts = [];
     if ((use === 'stamp' || use === 'both') && stamp) {
-        parts.push(`<img src="${stamp}" class="college-stamp-img" alt="College Rubber Stamp" style="max-width:90px;max-height:90px;opacity:0.95;">`);
+        parts.push(`<img src="${stamp}" class="college-stamp-img" alt="College Rubber Stamp" style="max-width:90px;max-height:90px;opacity:0.95;${signatureStyleFor('stamp', branding)}">`);
     }
     if ((use === 'seal' || use === 'both') && seal) {
-        parts.push(`<img src="${seal}" class="school-seal-img" alt="School Seal" style="max-width:90px;max-height:90px;opacity:0.95;">`);
+        parts.push(`<img src="${seal}" class="school-seal-img" alt="School Seal" style="max-width:90px;max-height:90px;opacity:0.95;${signatureStyleFor('seal', branding)}">`);
     }
     if (parts.length === 0) return '';
     // Check for custom positioning from branding
@@ -4342,6 +4372,36 @@ function restoreScreenTab(screenId) {
         return true;
     } catch { return false; }
 }
+// The Hub bundle is deferred, so a fast sign-in can reach the Hub before
+// renderStudentHub exists. Wait briefly for it instead of throwing a
+// ReferenceError that leaves the screen permanently blank.
+let _hubReadyWaiter = null;
+function renderStudentHubWhenReady() {
+    if (typeof renderStudentHub === 'function') return renderStudentHub();
+    if (_hubReadyWaiter) return _hubReadyWaiter;
+    const content = document.getElementById('student-hub-content');
+    if (content) content.innerHTML = '<div style="text-align:center;padding:48px;color:var(--text-muted);">Loading your Student Hub…</div>';
+    _hubReadyWaiter = new Promise((resolve) => {
+        let tries = 0;
+        const tick = () => {
+            if (typeof renderStudentHub === 'function') {
+                _hubReadyWaiter = null;
+                resolve(renderStudentHub());
+                return;
+            }
+            if (++tries >= 100) {
+                _hubReadyWaiter = null;
+                if (content) content.innerHTML = '<div style="text-align:center;padding:40px;color:var(--danger);"><h3>Student Hub could not load</h3><p>Please refresh the page.</p></div>';
+                resolve();
+                return;
+            }
+            setTimeout(tick, 100);
+        };
+        setTimeout(tick, 50);
+    });
+    return _hubReadyWaiter;
+}
+
 function showScreen(id, options) {
     const opts = options || {};
     const user = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
@@ -11141,8 +11201,8 @@ function renderVoucherHtml(expense, templateNum, signatures) {
     const t = templateNum || 1;
     const amtWords = voucherAmountInWords(expense.amount);
     const baseFont = t >= 3 && t <= 8 ? `'Segoe UI',Arial,sans-serif` : `'Georgia','Times New Roman',serif`;
-    const recvSigHtml = `<div style="height:36px;border-bottom:1px solid #1e293b;margin-bottom:2px;display:flex;align-items:center;justify-content:center;overflow:hidden;">${sigs.receivedSignature ? `<img src="${sigs.receivedSignature}" style="max-height:36px;max-width:100%;object-fit:contain;display:block;">` : ''}</div>`;
-    const paidSigHtml = `<div style="height:36px;border-bottom:1px solid #1e293b;margin-bottom:2px;display:flex;align-items:center;justify-content:center;overflow:hidden;">${sigs.paidSignature ? `<img src="${sigs.paidSignature}" style="max-height:36px;max-width:100%;object-fit:contain;display:block;">` : ''}</div>`;
+    const recvSigHtml = `<div style="height:36px;border-bottom:1px solid #1e293b;margin-bottom:2px;display:flex;align-items:center;justify-content:center;overflow:hidden;">${sigs.receivedSignature ? `<img src="${sigs.receivedSignature}" style="max-height:36px;max-width:100%;object-fit:contain;display:block;${signatureStyleFor('received', window._voucherBranding)}">` : ''}</div>`;
+    const paidSigHtml = `<div style="height:36px;border-bottom:1px solid #1e293b;margin-bottom:2px;display:flex;align-items:center;justify-content:center;overflow:hidden;">${sigs.paidSignature ? `<img src="${sigs.paidSignature}" style="max-height:36px;max-width:100%;object-fit:contain;display:block;${signatureStyleFor('paid', window._voucherBranding)}">` : ''}</div>`;
     const sigTable = `<table style="width:100%;border-collapse:collapse;font-size:10px;margin-top:16px;">
         <tr><td style="padding:6px;text-align:center;width:50%;">${recvSigHtml}<div style="font-size:8px;color:#64748b;margin-top:2px;">Received By (Signature)</div><div style="font-size:9px;font-weight:600;">${escapeHtml(expense.paidTo || '')}</div></td>
         <td style="padding:6px;text-align:center;width:50%;">${paidSigHtml}<div style="font-size:8px;color:#64748b;margin-top:2px;">Authorized Signatory (Signature)</div><div style="font-size:9px;font-weight:600;"></div></td></tr>
@@ -11308,7 +11368,8 @@ async function showExpenseVoucher(expenseId) {
         schoolName: branding?.schoolName || 'PETTY CASH VOUCHER',
         logo: branding?.logo || '',
         initials: branding?.initials || 'PV',
-        accentColor: branding?.accentColor || '#1e293b'
+        accentColor: branding?.accentColor || '#1e293b',
+        signatureLayout: branding?.signatureLayout || null
     };
     const html = renderVoucherHtml(expense, template, sigs);
     const recvSigHtml = sigs.receivedSignature
@@ -11352,53 +11413,68 @@ async function showExpenseVoucher(expenseId) {
     );
     window._currentVoucherExpenseId = expenseId;
 }
+async function voucherStudioResult(type, initialUrl, fileUrl) {
+    const role = type === 'received' ? 'received' : 'paid';
+    const branding = await dbGet('settings', 'branding').catch(() => null) || { key: 'branding' };
+    const result = await window.SignatureStudio.open({
+        role: role, kind: 'signature', label: SIGNATURE_LABELS[role],
+        initialDataUrl: initialUrl || null,
+        placement: (branding.signatureLayout || {})[role] || null,
+        initialFileUrl: fileUrl || null
+    });
+    if (result && result.placement) {
+        branding.signatureLayout = Object.assign({}, branding.signatureLayout || {}, { [role]: result.placement });
+        try { await dbPut('settings', branding); } catch (e) {}
+    }
+    return result;
+}
 async function handleVoucherSigUpload(input, type) {
     const file = input.files[0];
     if (!file) return;
     const expenseId = window._currentVoucherExpenseId;
     if (!expenseId) return showToast('No voucher selected!');
-    const reader = new FileReader();
-    reader.onload = async function(e) {
-        const dataUrl = e.target.result;
+    try {
+        const fileUrl = await readFileAsDataUrl(file);
         const expense = await dbGet('expenses', expenseId);
         if (!expense) return showToast('Expense not found!');
         const key = type === 'received' ? 'receivedSignature' : 'paidSignature';
-        expense[key] = dataUrl;
+        const result = await voucherStudioResult(type, expense[key] || null, fileUrl);
+        if (!result || !result.dataUrl) return;
+        expense[key] = result.dataUrl;
         await dbPut('expenses', expense);
         showToast(`${type === 'received' ? 'Received By' : 'Authorized By'} signature saved for this voucher!`);
         showExpenseVoucher(expenseId);
-    };
-    reader.readAsDataURL(file);
+    } catch (e) { showToast('Could not process that signature: ' + e.message, 'danger'); }
 }
 async function handleAddSigUpload(input, type) {
     const file = input.files[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = function(e) {
-        const dataUrl = e.target.result;
+    try {
+        const fileUrl = await readFileAsDataUrl(file);
         const key = type === 'received' ? 'receivedSignature' : 'paidSignature';
+        const result = await voucherStudioResult(type, (window._addFormSigs || {})[key] || null, fileUrl);
+        if (!result || !result.dataUrl) return;
         if (!window._addFormSigs) window._addFormSigs = {};
-        window._addFormSigs[key] = dataUrl;
+        window._addFormSigs[key] = result.dataUrl;
         const previewId = type === 'received' ? 'pv-add-recv-preview' : 'pv-add-paid-preview';
         const el = document.getElementById(previewId);
-        if (el) el.innerHTML = `<img src="${dataUrl}" style="max-height:36px;border:1px solid var(--border);border-radius:4px;">`;
-    };
-    reader.readAsDataURL(file);
+        if (el) el.innerHTML = `<img src="${result.dataUrl}" style="max-height:36px;border:1px solid var(--border);border-radius:4px;">`;
+    } catch (e) { showToast('Could not process that signature: ' + e.message, 'danger'); }
 }
 async function handleEditSigUpload(input, type) {
     const file = input.files[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = function(e) {
-        const dataUrl = e.target.result;
+    try {
+        const fileUrl = await readFileAsDataUrl(file);
         const key = type === 'received' ? 'receivedSignature' : 'paidSignature';
+        const result = await voucherStudioResult(type, (window._editFormSigs || {})[key] || null, fileUrl);
+        if (!result || !result.dataUrl) return;
         if (!window._editFormSigs) window._editFormSigs = {};
-        window._editFormSigs[key] = dataUrl;
+        window._editFormSigs[key] = result.dataUrl;
         const previewId = type === 'received' ? 'pv-edit-recv-preview' : 'pv-edit-paid-preview';
         const el = document.getElementById(previewId);
-        if (el) el.innerHTML = `<img src="${dataUrl}" style="max-height:36px;border:1px solid var(--border);border-radius:4px;">`;
-    };
-    reader.readAsDataURL(file);
+        if (el) el.innerHTML = `<img src="${result.dataUrl}" style="max-height:36px;border:1px solid var(--border);border-radius:4px;">`;
+    } catch (e) { showToast('Could not process that signature: ' + e.message, 'danger'); }
 }
 async function handleEditSigRemove(type) {
     const key = type === 'received' ? 'receivedSignature' : 'paidSignature';
@@ -11478,7 +11554,8 @@ async function downloadVoucherPdf(expenseId) {
         schoolName: branding?.schoolName || 'PETTY CASH VOUCHER',
         logo: branding?.logo || '',
         initials: branding?.initials || 'PV',
-        accentColor: branding?.accentColor || '#1e293b'
+        accentColor: branding?.accentColor || '#1e293b',
+        signatureLayout: branding?.signatureLayout || null
     };
     const html = renderVoucherHtml(expense, template, sigs);
     // Server-side Puppeteer render: returns a real PDF as an attachment at the
@@ -12544,9 +12621,9 @@ function buildProfessionalTranscript(data) {
                 ${summaryBlock}
                 <div class="signatures-section">
                     <div class="signature-blocks">
-                        ${sig_registrar ? `<div class="signature-block"><div class="signature-img-box"><img src="${sig_registrar}" class="transcript-sig-img" alt="Registrar Signature"></div><div class="signature-line"></div><div class="signature-title">Registrar</div></div>` : ''}
-                        ${sig_dean ? `<div class="signature-block"><div class="signature-img-box"><img src="${sig_dean}" class="transcript-sig-img" alt="Dean Signature"></div><div class="signature-line"></div><div class="signature-title">Academic Dean</div></div>` : ''}
-                        ${sig_director ? `<div class="signature-block"><div class="signature-img-box"><img src="${sig_director}" class="transcript-sig-img" alt="Director Signature"></div><div class="signature-line"></div><div class="signature-title">Director / Principal</div></div>` : ''}
+                        ${sig_registrar ? `<div class="signature-block"><div class="signature-img-box">${signatureImg('registrar', branding, 'transcript-sig-img', 'Registrar Signature', sig_registrar)}</div><div class="signature-line"></div><div class="signature-title">Registrar</div></div>` : ''}
+                        ${sig_dean ? `<div class="signature-block"><div class="signature-img-box">${signatureImg('dean', branding, 'transcript-sig-img', 'Dean Signature', sig_dean)}</div><div class="signature-line"></div><div class="signature-title">Academic Dean</div></div>` : ''}
+                        ${sig_director ? `<div class="signature-block"><div class="signature-img-box">${signatureImg('director', branding, 'transcript-sig-img', 'Director Signature', sig_director)}</div><div class="signature-line"></div><div class="signature-title">Director / Principal</div></div>` : ''}
                     </div>
                     ${isOfficial ? `<div class="issue-date">
                         <div class="issue-date-rule"></div>
@@ -13592,9 +13669,9 @@ function buildFinalTranscriptDocument(data) {
             </div>
             <div class="signatures-section">
                 <div class="signature-blocks">
-                    ${sig_registrar ? `<div class="signature-block"><div class="signature-img-box"><img src="${sig_registrar}" class="transcript-sig-img" alt="Registrar Signature"></div><div class="signature-line"></div><div class="signature-title">Registrar</div></div>` : ''}
-                    ${sig_dean ? `<div class="signature-block"><div class="signature-img-box"><img src="${sig_dean}" class="transcript-sig-img" alt="Dean Signature"></div><div class="signature-line"></div><div class="signature-title">Academic Dean</div></div>` : ''}
-                    ${sig_director ? `<div class="signature-block"><div class="signature-img-box"><img src="${sig_director}" class="transcript-sig-img" alt="Director Signature"></div><div class="signature-line"></div><div class="signature-title">Director / Principal</div></div>` : ''}
+                    ${sig_registrar ? `<div class="signature-block"><div class="signature-img-box">${signatureImg('registrar', branding, 'transcript-sig-img', 'Registrar Signature', sig_registrar)}</div><div class="signature-line"></div><div class="signature-title">Registrar</div></div>` : ''}
+                    ${sig_dean ? `<div class="signature-block"><div class="signature-img-box">${signatureImg('dean', branding, 'transcript-sig-img', 'Dean Signature', sig_dean)}</div><div class="signature-line"></div><div class="signature-title">Academic Dean</div></div>` : ''}
+                    ${sig_director ? `<div class="signature-block"><div class="signature-img-box">${signatureImg('director', branding, 'transcript-sig-img', 'Director Signature', sig_director)}</div><div class="signature-line"></div><div class="signature-title">Director / Principal</div></div>` : ''}
                 </div>
                 <div class="issue-date">
                     <div class="issue-date-rule"></div>
@@ -14148,8 +14225,8 @@ ${awardBlock}
     const dateBlock = dateStr ? `<div style="font-size:11px;color:var(--text-muted);">Given this <span style="font-weight:600;color:#1e293b;">${dateStr}</span></div>` : '';
     const _regSig = getRoleSignature('Registrar', branding);
     const _dirSig = getRoleSignature('Director / Principal', branding);
-    const _regImg = _regSig ? `<img src="${_regSig}" style="max-height:30px;display:block;margin:0 auto 2px;">` : '';
-    const _dirImg = _dirSig ? `<img src="${_dirSig}" style="max-height:30px;display:block;margin:0 auto 2px;">` : '';
+    const _regImg = _regSig ? `<img src="${_regSig}" style="max-height:30px;display:block;margin:0 auto 2px;${signatureStyleFor('registrar', branding)}">` : '';
+    const _dirImg = _dirSig ? `<img src="${_dirSig}" style="max-height:30px;display:block;margin:0 auto 2px;${signatureStyleFor('director', branding)}">` : '';
     const signatureArea = `<div style="margin-top:20px;display:flex;justify-content:space-between;align-items:end;padding:0 16px;">
         <div>${_regImg}<div style="width:130px;height:1px;background:var(--border);margin-bottom:3px;"></div><div style="font-size:8px;color:var(--text-muted);letter-spacing:1px;">Registrar / Authorized Signatory</div></div>
         ${seal}
@@ -14579,6 +14656,8 @@ async function loadDiplomaPdfConfig() {
             document.getElementById('diploma-sig-' + role + '-x').value = s.x;
             document.getElementById('diploma-sig-' + role + '-y').value = Math.round(tplYBottom(config, s.y, pageMm.hMm));
             document.getElementById('diploma-sig-' + role + '-w').value = s.w;
+            const rEl = document.getElementById('diploma-sig-' + role + '-r');
+            if (rEl) rEl.value = s.r || 0;
             if (s.img) { const p = document.getElementById('diploma-sig-' + role + '-preview'); if (p) { p.src = s.img; p.style.display = 'block'; } }
         });
     }
@@ -14800,7 +14879,8 @@ async function generateDiplomaPdf() {
                 const sigW = sig.w * mmToPt;
                 const sigH = sigW * (sigImg.height / sigImg.width);
                 const sigY = tplYBottom(config, sig.y, map.tplHmm);
-                page.drawImage(sigImg, { x: tplMapX(map, sig.x) * mmToPt - sigW / 2, y: tplMapY(map, sigY) * mmToPt - sigH / 2, width: sigW, height: sigH });
+                const sigRotate = (typeof PDFLib !== 'undefined' && PDFLib.degrees && sig.r) ? PDFLib.degrees(Number(sig.r)) : undefined;
+            page.drawImage(sigImg, { x: tplMapX(map, sig.x) * mmToPt - sigW / 2, y: tplMapY(map, sigY) * mmToPt - sigH / 2, width: sigW, height: sigH, rotate: sigRotate });
             } catch (e) { console.warn('Signature embed failed for ' + role + ':', e); }
         }
         let outBytes;
@@ -15509,8 +15589,8 @@ async function generateCertificate() {
                 <p>Congratulations on your admission!</p>
             </div>
             <div class="doc-signatures" style="margin-top:40px;">
-                ${shouldShowSignature('Academic Registrar', branding, 'admission') ? `<div class="doc-sig-block">${getRoleSignature('Academic Registrar', branding) ? `<img src="${getRoleSignature('Academic Registrar', branding)}" class="doc-sig-img" alt="Academic Registrar Signature">` : ''}<div class="sig-line"></div><div class="sig-label">Academic Registrar</div></div>` : '<div class="doc-sig-block"></div>'}
-                ${shouldShowSignature('Director / Principal', branding, 'admission') ? `<div class="doc-sig-block">${getRoleSignature('Director / Principal', branding) ? `<img src="${getRoleSignature('Director / Principal', branding)}" class="doc-sig-img" alt="Director / Principal Signature">` : ''}<div class="sig-line"></div><div class="sig-label">Director / Principal</div></div>` : '<div class="doc-sig-block"></div>'}
+                ${shouldShowSignature('Academic Registrar', branding, 'admission') ? `<div class="doc-sig-block">${getRoleSignature('Academic Registrar', branding) ? signatureImg('registrar', branding, 'doc-sig-img', 'Academic Registrar Signature') : ''}<div class="sig-line"></div><div class="sig-label">Academic Registrar</div></div>` : '<div class="doc-sig-block"></div>'}
+                ${shouldShowSignature('Director / Principal', branding, 'admission') ? `<div class="doc-sig-block">${getRoleSignature('Director / Principal', branding) ? signatureImg('director', branding, 'doc-sig-img', 'Director / Principal Signature') : ''}<div class="sig-line"></div><div class="sig-label">Director / Principal</div></div>` : '<div class="doc-sig-block"></div>'}
             </div>
             ${getSealOrStampHtml(branding, 'between-signatures')}
             ${docFooter(vCode, docId)}
@@ -15539,9 +15619,9 @@ async function generateCertificate() {
                 <p class="completion-text">In witness whereof, we have hereunto set our hands and affixed the official seal of the institution on this ${today}.</p>
             </div>
             <div class="completion-signatures">
-                ${shouldShowSignature('Registrar', branding, 'completion') && sigR ? `<div class="completion-sig-block"><img src="${sigR}" class="doc-sig-img" alt="Registrar Signature"><div class="completion-sig-line"></div><div class="completion-sig-label">Registrar</div></div>` : (shouldShowSignature('Registrar', branding, 'completion') ? `<div class="completion-sig-block"><div class="completion-sig-line"></div><div class="completion-sig-label">Registrar</div></div>` : '')}
-                ${shouldShowSignature('Academic Dean', branding, 'completion') && sigD ? `<div class="completion-sig-block"><img src="${sigD}" class="doc-sig-img" alt="Academic Dean Signature"><div class="completion-sig-line"></div><div class="completion-sig-label">Academic Dean</div></div>` : (shouldShowSignature('Academic Dean', branding, 'completion') ? `<div class="completion-sig-block"><div class="completion-sig-line"></div><div class="completion-sig-label">Academic Dean</div></div>` : '')}
-                ${shouldShowSignature('Director / Principal', branding, 'completion') && sigDir ? `<div class="completion-sig-block"><img src="${sigDir}" class="doc-sig-img" alt="Director / Principal Signature"><div class="completion-sig-line"></div><div class="completion-sig-label">Director / Principal</div></div>` : (shouldShowSignature('Director / Principal', branding, 'completion') ? `<div class="completion-sig-block"><div class="completion-sig-line"></div><div class="completion-sig-label">Director / Principal</div></div>` : '')}
+                ${shouldShowSignature('Registrar', branding, 'completion') && sigR ? `<div class="completion-sig-block">${signatureImg('registrar', branding, 'doc-sig-img', 'Registrar Signature', sigR)}<div class="completion-sig-line"></div><div class="completion-sig-label">Registrar</div></div>` : (shouldShowSignature('Registrar', branding, 'completion') ? `<div class="completion-sig-block"><div class="completion-sig-line"></div><div class="completion-sig-label">Registrar</div></div>` : '')}
+                ${shouldShowSignature('Academic Dean', branding, 'completion') && sigD ? `<div class="completion-sig-block">${signatureImg('dean', branding, 'doc-sig-img', 'Academic Dean Signature', sigD)}<div class="completion-sig-line"></div><div class="completion-sig-label">Academic Dean</div></div>` : (shouldShowSignature('Academic Dean', branding, 'completion') ? `<div class="completion-sig-block"><div class="completion-sig-line"></div><div class="completion-sig-label">Academic Dean</div></div>` : '')}
+                ${shouldShowSignature('Director / Principal', branding, 'completion') && sigDir ? `<div class="completion-sig-block">${signatureImg('director', branding, 'doc-sig-img', 'Director / Principal Signature', sigDir)}<div class="completion-sig-line"></div><div class="completion-sig-label">Director / Principal</div></div>` : (shouldShowSignature('Director / Principal', branding, 'completion') ? `<div class="completion-sig-block"><div class="completion-sig-line"></div><div class="completion-sig-label">Director / Principal</div></div>` : '')}
             </div>
             ${getSealOrStampHtml(branding, 'between-signatures')}
             <div class="completion-footer">
@@ -15594,7 +15674,7 @@ async function generateCertificate() {
                 <p>Sincerely,</p>
             </div>
             <div class="doc-signatures" style="margin-top:40px;">
-                ${shouldShowSignature('Registrar', branding, 'enrollment') ? `<div class="doc-sig-block">${getRoleSignature('Registrar', branding) ? `<img src="${getRoleSignature('Registrar', branding)}" class="doc-sig-img" alt="Registrar Signature">` : ''}<div class="sig-line"></div><div class="sig-label">Registrar</div></div>` : '<div class="doc-sig-block"></div>'}
+                ${shouldShowSignature('Registrar', branding, 'enrollment') ? `<div class="doc-sig-block">${getRoleSignature('Registrar', branding) ? signatureImg('registrar', branding, 'doc-sig-img', 'Registrar Signature') : ''}<div class="sig-line"></div><div class="sig-label">Registrar</div></div>` : '<div class="doc-sig-block"></div>'}
                 <div class="doc-sig-block"></div>
             </div>
             ${getSealOrStampHtml(branding, 'between-signatures')}
@@ -15616,7 +15696,7 @@ async function generateCertificate() {
                 <p>Yours faithfully,</p>
             </div>
             <div class="doc-signatures" style="margin-top:40px;">
-                ${shouldShowSignature('Director / Principal', branding, 'recommendation') ? `<div class="doc-sig-block">${getRoleSignature('Director / Principal', branding) ? `<img src="${getRoleSignature('Director / Principal', branding)}" class="doc-sig-img" alt="Director / Principal Signature">` : ''}<div class="sig-line"></div><div class="sig-label">Director / Principal</div></div>` : '<div class="doc-sig-block"></div>'}
+                ${shouldShowSignature('Director / Principal', branding, 'recommendation') ? `<div class="doc-sig-block">${getRoleSignature('Director / Principal', branding) ? signatureImg('director', branding, 'doc-sig-img', 'Director / Principal Signature') : ''}<div class="sig-line"></div><div class="sig-label">Director / Principal</div></div>` : '<div class="doc-sig-block"></div>'}
                 <div class="doc-sig-block"></div>
             </div>
             ${getSealOrStampHtml(branding, 'between-signatures')}
@@ -15669,7 +15749,7 @@ async function generateCertificate() {
             ${payments.length > 0 ? `<table class="doc-table"><thead><tr><th>#</th><th>Date</th><th>Receipt</th><th>Amount</th><th>Method</th></tr></thead><tbody>${paymentRows}</tbody></table>` : '<p style="text-align:center;color:var(--text-muted);padding:16px;">No payments recorded yet.</p>'}
             ${notes ? '<p style="margin-top:16px;font-size:12px;"><b>Note:</b> ' + notes + '</p>' : ''}
             <div class="doc-signatures" style="margin-top:40px;">
-                ${shouldShowSignature('Finance Officer', branding, 'fee-statement') && getRoleSignature('Finance Officer', branding) ? `<div class="doc-sig-block"><img src="${getRoleSignature('Finance Officer', branding)}" class="doc-sig-img" alt="Finance Officer Signature"><div class="sig-line"></div><div class="doc-finance-sig-label">Finance Officer</div></div>` : (shouldShowSignature('Finance Officer', branding, 'fee-statement') ? `<div class="doc-sig-block"><div class="sig-line"></div><div class="doc-finance-sig-label">Finance Officer</div></div>` : '<div class="doc-sig-block"></div>')}
+                ${shouldShowSignature('Finance Officer', branding, 'fee-statement') && getRoleSignature('Finance Officer', branding) ? `<div class="doc-sig-block">${signatureImg('finance', branding, 'doc-sig-img', 'Finance Officer Signature')}<div class="sig-line"></div><div class="doc-finance-sig-label">Finance Officer</div></div>` : (shouldShowSignature('Finance Officer', branding, 'fee-statement') ? `<div class="doc-sig-block"><div class="sig-line"></div><div class="doc-finance-sig-label">Finance Officer</div></div>` : '<div class="doc-sig-block"></div>')}
                 <div class="doc-sig-block"><div class="sig-line"></div><div class="sig-label">Date</div></div>
             </div>
             ${getSealOrStampHtml(branding, 'between-signatures')}
@@ -18102,16 +18182,26 @@ async function uploadRegistrarSignature() {
     const input = document.getElementById('idcard-sig-upload');
     if (!input || !input.files || !input.files[0]) return showToast('Select an image file');
     const file = input.files[0];
-    if (file.size > 500 * 1024) return showToast('File too large (max 500KB)');
-    const reader = new FileReader();
-    reader.onload = async (e) => {
+    try {
+        const url = await readFileAsDataUrl(file);
         const branding = await dbGet('settings', 'branding') || { key: 'branding' };
-        branding.sig_registrar = e.target.result;
+        const result = await window.SignatureStudio.open({
+            role: 'registrar', kind: 'signature', label: 'Registrar (ID card)',
+            initialDataUrl: branding.sig_registrar || null,
+            placement: (branding.signatureLayout || {}).registrar || null,
+            initialFileUrl: url
+        });
+        if (!result) return;
+        if (result.dataUrl) branding.sig_registrar = result.dataUrl;
+        if (result.placement) branding.signatureLayout = Object.assign({}, branding.signatureLayout || {}, { registrar: result.placement });
         await dbPut('settings', branding);
         showToast('Registrar signature saved!');
-        document.getElementById('idcard-sig-preview').innerHTML = `<img src="${e.target.result}" style="max-height:40px;border:1px solid var(--border);border-radius:4px;">`;
-    };
-    reader.readAsDataURL(file);
+        const preview = document.getElementById('idcard-sig-preview');
+        if (preview && result.dataUrl) {
+            const style = (branding.signatureLayout || {}).registrar || {};
+            preview.innerHTML = `<img src="${result.dataUrl}" style="max-height:40px;border:1px solid var(--border);border-radius:4px;transform:translate(${style.x || 0}px,${style.y || 0}px) rotate(${style.rotation || 0}deg) scale(${((style.scale || 100) / 100)});">`;
+        }
+    } catch (e) { showToast('Could not process that signature: ' + e.message, 'danger'); }
 }
 
 // Scheduled publishing: publishAt (ISO/datetime-local, '' = immediate).
@@ -25293,45 +25383,87 @@ function handlePartnerLogoUpload(event, which) {
     };
     reader.readAsDataURL(file);
 }
-function handleSigUpload(role, event) {
-    const file = event.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (e) => {
-        const preview = document.getElementById('sig-' + role + '-preview');
-        preview.src = e.target.result;
-        preview.style.display = 'block';
-        preview.parentElement.querySelector('.sig-placeholder').style.display = 'none';
-    };
-    reader.readAsDataURL(file);
+function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (e) => resolve(String(e.target.result));
+        reader.onerror = () => reject(new Error('Could not read file'));
+        reader.readAsDataURL(file);
+    });
 }
-function handleStampUpload(event) {
-    const file = event.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (e) => {
-        const preview = document.getElementById('college-stamp-preview');
-        if (!preview) return;
-        preview.src = e.target.result;
-        preview.style.display = 'block';
-        const placeholder = preview.parentElement.querySelector('.sig-placeholder');
-        if (placeholder) placeholder.style.display = 'none';
-    };
-    reader.readAsDataURL(file);
+const SIGNATURE_LABELS = {
+    registrar: 'Registrar', dean: 'Academic Dean', director: 'Director / Principal', finance: 'Finance Officer',
+    stamp: 'College Rubber Stamp', seal: 'School Official Seal', received: 'Voucher Received By', paid: 'Voucher Authorized By'
+};
+window._signatureLayoutDraft = window._signatureLayoutDraft || {};
+function studioPreviewId(role) {
+    if (role === 'stamp') return 'college-stamp-preview';
+    if (role === 'seal') return 'school-seal-preview';
+    return 'sig-' + role + '-preview';
 }
-function handleSchoolSealUpload(event) {
+function studioImageForRole(role, branding) {
+    if (!branding) return null;
+    if (role === 'stamp') return branding.college_stamp || branding.collegeStamp || null;
+    if (role === 'seal') return branding.schoolSeal || branding.officialSeal || null;
+    return branding['sig_' + role] || null;
+}
+function setStudioPreview(role, dataUrl) {
+    const preview = document.getElementById(studioPreviewId(role));
+    if (!preview) return;
+    if (dataUrl) {
+        preview.src = dataUrl;
+        preview.style.display = 'block';
+    }
+    const placeholder = preview.parentElement && preview.parentElement.querySelector('.sig-placeholder');
+    if (placeholder) placeholder.style.display = 'none';
+    const layout = (window._signatureLayoutDraft || {})[role];
+    if (layout) preview.style.transform = 'translate(' + (layout.x || 0) + 'px,' + (layout.y || 0) + 'px) rotate(' + (layout.rotation || 0) + 'deg) scale(' + ((layout.scale || 100) / 100) + ')';
+}
+async function openSignatureStudio(role, kind, label, initialFileUrl) {
+    if (typeof window.SignatureStudio === 'undefined' || !window.SignatureStudio) {
+        showToast('Signature Studio did not load. Reload the page and try again.', 'danger');
+        return null;
+    }
+    const branding = await dbGet('settings', 'branding').catch(() => null) || { key: 'branding' };
+    const result = await window.SignatureStudio.open({
+        role: role,
+        kind: kind || 'signature',
+        label: label || SIGNATURE_LABELS[role] || role,
+        initialDataUrl: studioImageForRole(role, branding),
+        placement: (branding.signatureLayout || {})[role] || null,
+        initialFileUrl: initialFileUrl || null
+    });
+    if (!result) return null;
+    if (result.placement) window._signatureLayoutDraft[role] = result.placement;
+    if (result.dataUrl && !result.placementOnly) setStudioPreview(role, result.dataUrl);
+    return result;
+}
+async function handleSigUpload(role, event) {
     const file = event.target.files[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (e) => {
-        const preview = document.getElementById('school-seal-preview');
-        if (!preview) return;
-        preview.src = e.target.result;
-        preview.style.display = 'block';
-        const placeholder = preview.parentElement.querySelector('.sig-placeholder');
-        if (placeholder) placeholder.style.display = 'none';
-    };
-    reader.readAsDataURL(file);
+    event.target.value = '';
+    try {
+        const url = await readFileAsDataUrl(file);
+        await openSignatureStudio(role, 'signature', SIGNATURE_LABELS[role] || role, url);
+    } catch (e) { showToast('Could not open that image: ' + e.message, 'danger'); }
+}
+async function handleStampUpload(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+    event.target.value = '';
+    try {
+        const url = await readFileAsDataUrl(file);
+        await openSignatureStudio('stamp', 'stamp', SIGNATURE_LABELS.stamp, url);
+    } catch (e) { showToast('Could not open that image: ' + e.message, 'danger'); }
+}
+async function handleSchoolSealUpload(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+    event.target.value = '';
+    try {
+        const url = await readFileAsDataUrl(file);
+        await openSignatureStudio('seal', 'seal', SIGNATURE_LABELS.seal, url);
+    } catch (e) { showToast('Could not open that image: ' + e.message, 'danger'); }
 }
 function onSealPositionChange() {
     try {
@@ -25400,6 +25532,7 @@ async function saveSignatures() {
         if (cb.checked) prefs[doc].push(role);
     });
     branding.signaturePrefs = prefs;
+    branding.signatureLayout = Object.assign({}, branding.signatureLayout || {}, window._signatureLayoutDraft || {});
     await dbPut('settings', branding);
     loadBranding();
     showToast('Signatures, Seals & Preferences saved!');
@@ -25408,6 +25541,8 @@ async function saveSignatures() {
 async function loadSignatures() {
     const branding = await dbGet('settings', 'branding');
     if (!branding) return;
+    window._signatureLayoutDraft = Object.assign({}, branding.signatureLayout || {});
+    Object.keys(window._signatureLayoutDraft).forEach(role => setStudioPreview(role, null));
     const roles = ['registrar', 'dean', 'director', 'finance'];
     roles.forEach(role => {
         const key = 'sig_' + role;

@@ -33,17 +33,34 @@ async function handleDiplomaPdfUpload(event) {
     window._diplomaPdfUploading = true;
     reader.readAsArrayBuffer(file);
 }
+// Shared PDF-template signature upload. The studio produces a straightened,
+// cropped, transparent PNG; X/Y/W/R in the designer control final placement.
+async function pdfSigStudio(role, storeKey, prefix, fileUrl) {
+    if (!window.SignatureStudio) return showToast('Signature Studio did not load. Reload the page.', 'danger');
+    let current = null;
+    try {
+        const rec = await dbGet('settings', storeKey);
+        const config = rec && rec.value ? rec.value : rec;
+        current = config && config.sigs && config.sigs[role] && config.sigs[role].img ? config.sigs[role].img : null;
+    } catch (e) {}
+    return window.SignatureStudio.open({
+        role: role, kind: 'signature', label: role + ' signature (' + prefix + ')',
+        initialDataUrl: current, initialFileUrl: fileUrl || null, allowPlacement: false
+    });
+}
 async function handleDiplomaSigUpload(role, event) {
     const file = event.target.files[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = function(e) {
+    event.target.value = '';
+    try {
+        const url = await readFileAsDataUrl(file);
+        const result = await pdfSigStudio(role, 'diplomaPdfConfig', 'diploma', url);
+        if (!result || !result.dataUrl) return;
         if (!window._diplomaSigs) window._diplomaSigs = {};
-        window._diplomaSigs[role] = e.target.result;
+        window._diplomaSigs[role] = result.dataUrl;
         const preview = document.getElementById('diploma-sig-' + role + '-preview');
-        if (preview) { preview.src = e.target.result; preview.style.display = 'block'; }
-    };
-reader.readAsDataURL(file);
+        if (preview) { preview.src = result.dataUrl; preview.style.display = 'block'; }
+    } catch (e) { showToast('Could not process that signature: ' + e.message, 'danger'); }
 }
 
 // PDF Canvas rendering and coordinate picking
@@ -709,9 +726,9 @@ async function saveDiplomaPdfConfig() {
             return { kind: kind || 'auto' };
         })(),
         sigs: {
-            registrar: { img: (window._diplomaSigs || {}).registrar || null, x: +document.getElementById('diploma-sig-registrar-x').value, y: +document.getElementById('diploma-sig-registrar-y').value, w: +document.getElementById('diploma-sig-registrar-w').value },
-            dean: { img: (window._diplomaSigs || {}).dean || null, x: +document.getElementById('diploma-sig-dean-x').value, y: +document.getElementById('diploma-sig-dean-y').value, w: +document.getElementById('diploma-sig-dean-w').value },
-            director: { img: (window._diplomaSigs || {}).director || null, x: +document.getElementById('diploma-sig-director-x').value, y: +document.getElementById('diploma-sig-director-y').value, w: +document.getElementById('diploma-sig-director-w').value }
+            registrar: { img: (window._diplomaSigs || {}).registrar || null, x: +document.getElementById('diploma-sig-registrar-x').value, y: +document.getElementById('diploma-sig-registrar-y').value, w: +document.getElementById('diploma-sig-registrar-w').value, r: +(document.getElementById('diploma-sig-registrar-r')?.value || 0) },
+            dean: { img: (window._diplomaSigs || {}).dean || null, x: +document.getElementById('diploma-sig-dean-x').value, y: +document.getElementById('diploma-sig-dean-y').value, w: +document.getElementById('diploma-sig-dean-w').value, r: +(document.getElementById('diploma-sig-dean-r')?.value || 0) },
+            director: { img: (window._diplomaSigs || {}).director || null, x: +document.getElementById('diploma-sig-director-x').value, y: +document.getElementById('diploma-sig-director-y').value, w: +document.getElementById('diploma-sig-director-w').value, r: +(document.getElementById('diploma-sig-director-r')?.value || 0) }
         }
     };
     try {
@@ -761,17 +778,19 @@ async function handleCompletionPdfUpload(event) {
     };
     reader.readAsArrayBuffer(file);
 }
-function handleCompletionSigUpload(role, event) {
+async function handleCompletionSigUpload(role, event) {
     const file = event.target.files[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = function(e) {
+    event.target.value = '';
+    try {
+        const url = await readFileAsDataUrl(file);
+        const result = await pdfSigStudio(role, 'completionPdfConfig', 'completion', url);
+        if (!result || !result.dataUrl) return;
         if (!window._completionSigs) window._completionSigs = {};
-        window._completionSigs[role] = e.target.result;
+        window._completionSigs[role] = result.dataUrl;
         const preview = document.getElementById('completion-sig-' + role + '-preview');
-        if (preview) { preview.src = e.target.result; preview.style.display = 'block'; }
-    };
-    reader.readAsDataURL(file);
+        if (preview) { preview.src = result.dataUrl; preview.style.display = 'block'; }
+    } catch (e) { showToast('Could not process that signature: ' + e.message, 'danger'); }
 }
 let _completionCanvasScale = 1;
 function completionMmToPx() {
@@ -1117,9 +1136,9 @@ async function saveCompletionPdfConfig() {
             return { kind: kind || 'auto' };
         })(),
         sigs: {
-            registrar: { img: (window._completionSigs || {}).registrar || null, x: +document.getElementById('completion-sig-registrar-x').value, y: +document.getElementById('completion-sig-registrar-y').value, w: +document.getElementById('completion-sig-registrar-w').value },
-            dean: { img: (window._completionSigs || {}).dean || null, x: +document.getElementById('completion-sig-dean-x').value, y: +document.getElementById('completion-sig-dean-y').value, w: +document.getElementById('completion-sig-dean-w').value },
-            director: { img: (window._completionSigs || {}).director || null, x: +document.getElementById('completion-sig-director-x').value, y: +document.getElementById('completion-sig-director-y').value, w: +document.getElementById('completion-sig-director-w').value }
+            registrar: { img: (window._completionSigs || {}).registrar || null, x: +document.getElementById('completion-sig-registrar-x').value, y: +document.getElementById('completion-sig-registrar-y').value, w: +document.getElementById('completion-sig-registrar-w').value, r: +(document.getElementById('completion-sig-registrar-r')?.value || 0) },
+            dean: { img: (window._completionSigs || {}).dean || null, x: +document.getElementById('completion-sig-dean-x').value, y: +document.getElementById('completion-sig-dean-y').value, w: +document.getElementById('completion-sig-dean-w').value, r: +(document.getElementById('completion-sig-dean-r')?.value || 0) },
+            director: { img: (window._completionSigs || {}).director || null, x: +document.getElementById('completion-sig-director-x').value, y: +document.getElementById('completion-sig-director-y').value, w: +document.getElementById('completion-sig-director-w').value, r: +(document.getElementById('completion-sig-director-r')?.value || 0) }
         }
     };
     try {
@@ -1189,6 +1208,8 @@ async function loadCompletionPdfConfig() {
             document.getElementById('completion-sig-' + role + '-x').value = s.x;
             document.getElementById('completion-sig-' + role + '-y').value = Math.round(tplYBottom(config, s.y, pageMm.hMm));
             document.getElementById('completion-sig-' + role + '-w').value = s.w;
+            const rEl = document.getElementById('completion-sig-' + role + '-r');
+            if (rEl) rEl.value = s.r || 0;
             if (s.img) { const p = document.getElementById('completion-sig-' + role + '-preview'); if (p) { p.src = s.img; p.style.display = 'block'; } }
         });
     }
@@ -1464,7 +1485,8 @@ async function generateCompletionPdf() {
                 const sigW = sig.w * mmToPt;
                 const sigH = sigW * (sigImg.height / sigImg.width);
                 const sigY = tplYBottom(config, sig.y, map.tplHmm);
-                page.drawImage(sigImg, { x: tplMapX(map, sig.x) * mmToPt - sigW / 2, y: tplMapY(map, sigY) * mmToPt - sigH / 2, width: sigW, height: sigH });
+                const sigRotate = (typeof PDFLib !== 'undefined' && PDFLib.degrees && sig.r) ? PDFLib.degrees(Number(sig.r)) : undefined;
+                page.drawImage(sigImg, { x: tplMapX(map, sig.x) * mmToPt - sigW / 2, y: tplMapY(map, sigY) * mmToPt - sigH / 2, width: sigW, height: sigH, rotate: sigRotate });
             } catch (e) { console.warn('Signature embed failed for ' + role + ':', e); }
         }
         let outBytes;
