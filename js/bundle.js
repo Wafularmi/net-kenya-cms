@@ -758,7 +758,8 @@ function getRoleColor(role) {
 const ADMIN_TABS = ['dashboard','students','courses','lessons','attendance','grades','exams','manuals','staff','coordinator-mgmt','coordinator-manual','fee-gate','lesson-pacing','finance','communication','messages','sms','chapel','graduation','hostel','library','inventory','alumni','certificates','events','whatsapp','audit','idcards','questions','quizzes','submissions','notes','portal','pending','tickets','progress','analytics','media','global-viewer','settings','verify','reprint','discussions','regions','coverage','compare','meetings','reports','music-classes'];
 function getRolePermissions(role, user) {
     if (role === 'coordinator' && user && user.country && !user.regionId) {
-        const tabs = ADMIN_TABS.filter(t => t !== 'settings' && t !== 'compare');
+        // Country admin: near-admin, but server denies settings, global admin stores, and audit logs.
+        const tabs = ADMIN_TABS.filter(t => !['settings', 'compare', 'audit'].includes(t));
         if (!tabs.includes('my-country')) tabs.push('my-country');
         ['coordinator-manual', 'fee-gate'].forEach(t => { if (!tabs.includes(t)) tabs.push(t); });
         if (!tabs.includes('music-classes')) tabs.push('music-classes');
@@ -14649,15 +14650,27 @@ async function loadDiplomaPdfConfig() {
         if (config.paper.hMm) document.getElementById('diploma-paper-h').value = config.paper.hMm;
         onDiplomaPaperSizeChange();
     }
+    // Newer signature slots can be pinned to a signature line; older configs
+    // keep their exact X, so nothing moves for existing templates.
+    const defaultDiplomaSigLine = { registrar: 'custom', dean: 'custom', director: 'custom', presenter: 'left', trainer: 'right' };
+    Object.entries(defaultDiplomaSigLine).forEach(([role, line]) => {
+        const sel = document.getElementById('diploma-sig-' + role + '-line');
+        if (sel) sel.value = line;
+    });
     if (config.sigs) {
-        ['registrar', 'dean', 'director'].forEach(role => {
+        ['registrar', 'dean', 'director', 'presenter', 'trainer'].forEach(role => {
             const s = config.sigs[role];
             if (!s) return;
-            document.getElementById('diploma-sig-' + role + '-x').value = s.x;
-            document.getElementById('diploma-sig-' + role + '-y').value = Math.round(tplYBottom(config, s.y, pageMm.hMm));
-            document.getElementById('diploma-sig-' + role + '-w').value = s.w;
+            const xEl = document.getElementById('diploma-sig-' + role + '-x');
+            const yEl = document.getElementById('diploma-sig-' + role + '-y');
+            const wEl = document.getElementById('diploma-sig-' + role + '-w');
+            if (xEl) xEl.value = s.x;
+            if (yEl) yEl.value = Math.round(tplYBottom(config, s.y, pageMm.hMm));
+            if (wEl) wEl.value = s.w;
             const rEl = document.getElementById('diploma-sig-' + role + '-r');
             if (rEl) rEl.value = s.r || 0;
+            const lineEl = document.getElementById('diploma-sig-' + role + '-line');
+            if (lineEl && (s.line === 'left' || s.line === 'right' || s.line === 'custom')) lineEl.value = s.line;
             if (s.img) { const p = document.getElementById('diploma-sig-' + role + '-preview'); if (p) { p.src = s.img; p.style.display = 'block'; } }
         });
     }
@@ -14822,6 +14835,10 @@ async function generateDiplomaPdf() {
         }
         
         let page = pdfDoc.getPages()[0];
+        // Template width (mm) before any paper-size rebuild, used to resolve the
+        // left/right signature-line choice into template coordinates.
+        let tplWidthMm = 210;
+        try { tplWidthMm = tplDisplayedPage(page).wMm || 210; } catch (e) {}
         const fontMap = { 'Times Roman': StandardFonts.TimesRoman, 'Helvetica': StandardFonts.Helvetica, 'Courier': StandardFonts.Courier };
         const font = await pdfDoc.embedFont(fontMap[config.font] || StandardFonts.TimesRoman);
         const colorHex = config.color || '#1a1a2e';
@@ -14870,17 +14887,21 @@ async function generateDiplomaPdf() {
             const wf = (config.fields && config.fields.website) || { x: 10, y: 12, size: 9 };
             drawField('www.netfoundation.ke', wf);
         }
-        for (const role of ['registrar', 'dean', 'director']) {
+        for (const role of ['registrar', 'dean', 'director', 'presenter', 'trainer']) {
             const sig = config.sigs && config.sigs[role];
             if (!sig) continue;
             try {
                 const sigImg = await embedGeneratorSignature(pdfDoc, sig);
                 if (!sigImg) continue;
-                const sigW = sig.w * mmToPt;
+                const sigW = (Number(sig.w) || 50) * mmToPt;
                 const sigH = sigW * (sigImg.height / sigImg.width);
                 const sigY = tplYBottom(config, sig.y, map.tplHmm);
                 const sigRotate = (typeof PDFLib !== 'undefined' && PDFLib.degrees && sig.r) ? PDFLib.degrees(Number(sig.r)) : undefined;
-            page.drawImage(sigImg, { x: tplMapX(map, sig.x) * mmToPt - sigW / 2, y: tplMapY(map, sigY) * mmToPt - sigH / 2, width: sigW, height: sigH, rotate: sigRotate });
+                // 'left'/'right' place the signature over the corresponding line
+                // on the template; 'custom' (and legacy configs) use stored X.
+                const lineFrac = sig.line === 'left' ? 0.19 : (sig.line === 'right' ? 0.81 : null);
+                const sigX = lineFrac === null ? (Number(sig.x) || 0) : tplWidthMm * lineFrac;
+            page.drawImage(sigImg, { x: tplMapX(map, sigX) * mmToPt - sigW / 2, y: tplMapY(map, sigY) * mmToPt - sigH / 2, width: sigW, height: sigH, rotate: sigRotate });
             } catch (e) { console.warn('Signature embed failed for ' + role + ':', e); }
         }
         let outBytes;
@@ -16467,9 +16488,11 @@ async function renderWhatsAppTemplates() {
     document.getElementById('whatsapp-templates').innerHTML = html;
 }
 async function loadTestPhone() {
-    const setting = await dbGet('settings', 'whatsappTestPhone');
-    const input = document.getElementById('wa-test-phone');
-    if (input) input.value = setting ? (setting.value || '') : '';
+    try {
+        const setting = await dbGet('settings', 'whatsappTestPhone');
+        const input = document.getElementById('wa-test-phone');
+        if (input) input.value = setting ? (setting.value || '') : '';
+    } catch (e) { /* settings may be restricted for this role */ }
 }
 async function saveTestPhone() {
     const input = document.getElementById('wa-test-phone');
@@ -17765,22 +17788,30 @@ function insertVariable(textareaId, variable) {
 }
 window.loadCommunicationPage = loadCommunicationPage;
 async function renderAudit() {
-    const audit = await dbGetAll('audit');
-    const from = document.getElementById('audit-from').value;
-    const to = document.getElementById('audit-to').value;
-    const userFilter = document.getElementById('audit-user').value;
-    let filtered = audit;
-    if (from) filtered = filtered.filter(a => a.date >= from);
-    if (to) filtered = filtered.filter(a => a.date <= to + 'T23:59:59');
-    if (userFilter) filtered = filtered.filter(a => a.userId === userFilter);
-    filtered.sort((a, b) => b.timestamp - a.timestamp);
-    document.getElementById('audit-body').innerHTML = filtered.slice(0, 100).map(a => {
-        const actionClass = 'audit-action-' + a.action;
-        let details = '';
-        try { details = JSON.parse(a.details); } catch (e) { details = {}; }
-        return `<tr><td style="white-space:nowrap;">${formatDate(a.date)}<br><span style="font-size:11px;color:var(--text-muted);">${new Date(a.date).toLocaleTimeString()}</span></td><td><span class="badge badge-${getRoleColor(a.userId === 'system' ? 'info' : 'primary')}">${a.userId}</span></td><td><span class="${actionClass}"><b>${a.action.toUpperCase()}</b></span></td><td>${a.entity}</td><td style="font-size:11px;color:var(--text-muted);max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${JSON.stringify(details)}">${JSON.stringify(details).substring(0, 100)}</td></tr>`;
-    }).join('') || '<tr><td colspan="5" style="text-align:center;padding:40px;color:var(--text-muted);">No audit records found</td></tr>';
-    document.getElementById('audit-count').textContent = `${audit.length} total entries`;
+    try {
+        const audit = await dbGetAll('audit');
+        const from = document.getElementById('audit-from').value;
+        const to = document.getElementById('audit-to').value;
+        const userFilter = document.getElementById('audit-user').value;
+        let filtered = audit;
+        if (from) filtered = filtered.filter(a => a.date >= from);
+        if (to) filtered = filtered.filter(a => a.date <= to + 'T23:59:59');
+        if (userFilter) filtered = filtered.filter(a => a.userId === userFilter);
+        filtered.sort((a, b) => b.timestamp - a.timestamp);
+        document.getElementById('audit-body').innerHTML = filtered.slice(0, 100).map(a => {
+            const actionClass = 'audit-action-' + a.action;
+            let details = '';
+            try { details = JSON.parse(a.details); } catch (e) { details = {}; }
+            return `<tr><td style="white-space:nowrap;">${formatDate(a.date)}<br><span style="font-size:11px;color:var(--text-muted);">${new Date(a.date).toLocaleTimeString()}</span></td><td><span class="badge badge-${getRoleColor(a.userId === 'system' ? 'info' : 'primary')}">${a.userId}</span></td><td><span class="${actionClass}"><b>${a.action.toUpperCase()}</b></span></td><td>${a.entity}</td><td style="font-size:11px;color:var(--text-muted);max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${JSON.stringify(details)}">${JSON.stringify(details).substring(0, 100)}</td></tr>`;
+        }).join('') || '<tr><td colspan="5" style="text-align:center;padding:40px;color:var(--text-muted);">No audit records found</td></tr>';
+        document.getElementById('audit-count').textContent = `${audit.length} total entries`;
+    } catch (e) {
+        console.warn('renderAudit:', e.message || e);
+        const body = document.getElementById('audit-body');
+        const count = document.getElementById('audit-count');
+        if (body) body.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:40px;color:var(--text-muted);">Audit log unavailable for this role.</td></tr>';
+        if (count) count.textContent = 'Unavailable';
+    }
 }
 async function exportAudit() {
     const audit = await dbGetAll('audit');
@@ -17850,19 +17881,23 @@ async function clearAllAudit() {
     showToast('Audit log cleared!', { type: 'success' });
 }
 async function checkAuditStale() {
-    const settings = await dbGet('settings', 'audit') || {};
-    const maxEntries = settings.maxEntries || 10000;
-    const audit = await dbGetAll('audit');
-    if (audit.length === 0) return;
-    if (audit.length > maxEntries) {
-        showToast(`Audit log has ${audit.length} entries (limit: ${maxEntries}). Prune recommended!`, { type: 'warning', duration: 5000 });
-        return;
-    }
-    const oldest = audit.reduce((min, a) => a.timestamp < min ? a.timestamp : min, Infinity);
-    const daysOld = (Date.now() - oldest) / 86400000;
-    if (daysOld > 90) {
-        showToast(`Audit log has entries from ${Math.round(daysOld)} days ago. Consider pruning!`, { type: 'warning', duration: 5000 });
-    }
+    try {
+        const u = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
+        if (u.role !== 'admin' && u.role !== 'assistant') return;
+        const settings = await dbGet('settings', 'audit') || {};
+        const maxEntries = settings.maxEntries || 10000;
+        const audit = await dbGetAll('audit');
+        if (audit.length === 0) return;
+        if (audit.length > maxEntries) {
+            showToast(`Audit log has ${audit.length} entries (limit: ${maxEntries}). Prune recommended!`, { type: 'warning', duration: 5000 });
+            return;
+        }
+        const oldest = audit.reduce((min, a) => a.timestamp < min ? a.timestamp : min, Infinity);
+        const daysOld = (Date.now() - oldest) / 86400000;
+        if (daysOld > 90) {
+            showToast(`Audit log has entries from ${Math.round(daysOld)} days ago. Consider pruning!`, { type: 'warning', duration: 5000 });
+        }
+    } catch (e) { /* non-critical; ignore permission/network errors */ }
 }
 document.getElementById('audit-from').addEventListener('change', renderAudit);
 document.getElementById('audit-to').addEventListener('change', renderAudit);
@@ -23085,10 +23120,12 @@ async function viewPortalTranscript() {
     showTranscriptForm(studentId);
 }
 async function renderPendingRegistrations() {
+    try {
     const students = await filterByRegion(await dbGetAll('students'), s => s.studyCenterId);
     const centers = await getCenters();
     const pending = students.filter(s => s.status === 'pending');
-    const approved = (await dbGetAll('users')).filter(u => u.role === 'student').length;
+    let approved = 0;
+    try { approved = (await dbGetAll('users')).filter(u => u.role === 'student').length; } catch (_) {}
     document.getElementById('pending-stats').innerHTML = `
         <div class="stat-card"><div class="stat-label">Pending</div><div class="stat-value" style="color:var(--warning)">${pending.length}</div></div>
         <div class="stat-card"><div class="stat-label">Approved Students</div><div class="stat-value" style="color:var(--success)">${approved}</div></div>
@@ -23117,6 +23154,11 @@ async function renderPendingRegistrations() {
     });
     html += '</tbody></table></div>';
     document.getElementById('pending-list').innerHTML = html;
+    } catch (e) {
+        console.warn('renderPendingRegistrations:', e.message || e);
+        const el = document.getElementById('pending-list');
+        if (el) el.innerHTML = '<div style="text-align:center;padding:40px;color:var(--text-muted);">Pending registrations unavailable for this role.</div>';
+    }
 }
 async function editRegistration(studentId) {
     const student = await dbGet('students', studentId);
@@ -29871,8 +29913,17 @@ async function unassignCenterFromRegion(centerId, regionId) {
 async function renderMessages() {
     const currentUser = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
     if (!currentUser.username) return;
-    const messages = await dbGetAll('messages');
-    const users = await dbGetAll('users');
+    let messages = [], users = [];
+    try {
+        [messages, users] = await Promise.all([dbGetAll('messages'), dbGetAll('users')]);
+    } catch (e) {
+        console.warn('renderMessages:', e.message || e);
+        const convEl = document.getElementById('messages-conversations');
+        const threadEl = document.getElementById('messages-thread');
+        if (convEl) convEl.innerHTML = '<div style="color:var(--text-muted);font-size:12px;text-align:center;padding:10px;">Messages unavailable for this role.</div>';
+        if (threadEl) threadEl.innerHTML = '<div style="color:var(--text-muted);font-size:12px;text-align:center;padding:20px;">Messages unavailable for this role.</div>';
+        return;
+    }
     const staff = users.filter(u => u.role !== 'student' && u.username !== currentUser.username);
     const myMessages = messages.filter(m => m.sender === currentUser.username || m.recipient === currentUser.username);
     const conversations = {};

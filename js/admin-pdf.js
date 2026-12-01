@@ -305,6 +305,29 @@ function diplomaMmToPx() {
     return 2.83465 * scale;
 }
 
+// The two extra diploma signature slots (presenter, trainer) can be pinned to
+// the left or right signature line instead of a hand-entered X coordinate.
+// 19% / 81% of the template width matches the existing registrar/director
+// defaults on A4 portrait (40mm / 170mm) and scales with landscape/custom pages.
+const DIPLOMA_SIG_LINE_FRACTION = { left: 0.19, right: 0.81 };
+function diplomaSigLineX(line) {
+    const frac = DIPLOMA_SIG_LINE_FRACTION[line];
+    if (!frac) return null;
+    const wMm = Number(getDiplomaPageSize().wMm) || 210;
+    return Math.round(wMm * frac);
+}
+function onDiplomaSigLineChange(role, line) {
+    const xEl = document.getElementById('diploma-sig-' + role + '-x');
+    const x = diplomaSigLineX(line);
+    if (xEl && x !== null) xEl.value = x;
+}
+function onDiplomaSigXChange(role) {
+    const lineEl = document.getElementById('diploma-sig-' + role + '-line');
+    const xEl = document.getElementById('diploma-sig-' + role + '-x');
+    if (!lineEl || !xEl || !diplomaSigLineX(lineEl.value)) return;
+    if (Number(xEl.value) !== diplomaSigLineX(lineEl.value)) lineEl.value = 'custom';
+}
+
 function resolveDiplomaPaperMm(paper) {
     if (!paper || !paper.kind || paper.kind === 'auto') return null;
     if (paper.kind === 'custom') {
@@ -728,7 +751,9 @@ async function saveDiplomaPdfConfig() {
         sigs: {
             registrar: { img: (window._diplomaSigs || {}).registrar || null, x: +document.getElementById('diploma-sig-registrar-x').value, y: +document.getElementById('diploma-sig-registrar-y').value, w: +document.getElementById('diploma-sig-registrar-w').value, r: +(document.getElementById('diploma-sig-registrar-r')?.value || 0) },
             dean: { img: (window._diplomaSigs || {}).dean || null, x: +document.getElementById('diploma-sig-dean-x').value, y: +document.getElementById('diploma-sig-dean-y').value, w: +document.getElementById('diploma-sig-dean-w').value, r: +(document.getElementById('diploma-sig-dean-r')?.value || 0) },
-            director: { img: (window._diplomaSigs || {}).director || null, x: +document.getElementById('diploma-sig-director-x').value, y: +document.getElementById('diploma-sig-director-y').value, w: +document.getElementById('diploma-sig-director-w').value, r: +(document.getElementById('diploma-sig-director-r')?.value || 0) }
+            director: { img: (window._diplomaSigs || {}).director || null, x: +document.getElementById('diploma-sig-director-x').value, y: +document.getElementById('diploma-sig-director-y').value, w: +document.getElementById('diploma-sig-director-w').value, r: +(document.getElementById('diploma-sig-director-r')?.value || 0) },
+            presenter: { img: (window._diplomaSigs || {}).presenter || null, x: +(document.getElementById('diploma-sig-presenter-x')?.value || 40), y: +(document.getElementById('diploma-sig-presenter-y')?.value || 240), w: +(document.getElementById('diploma-sig-presenter-w')?.value || 50), r: +(document.getElementById('diploma-sig-presenter-r')?.value || 0), line: (document.getElementById('diploma-sig-presenter-line')?.value || 'left') },
+            trainer: { img: (window._diplomaSigs || {}).trainer || null, x: +(document.getElementById('diploma-sig-trainer-x')?.value || 170), y: +(document.getElementById('diploma-sig-trainer-y')?.value || 240), w: +(document.getElementById('diploma-sig-trainer-w')?.value || 50), r: +(document.getElementById('diploma-sig-trainer-r')?.value || 0), line: (document.getElementById('diploma-sig-trainer-line')?.value || 'right') }
         }
     };
     try {
