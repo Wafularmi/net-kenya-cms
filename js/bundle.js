@@ -823,7 +823,7 @@ function getRolePermissions(role, user) {
         student: ['student-hub','exams','library','tickets','discussions'],
         librarian: ['dashboard','library'],
         coordinator: ['dashboard','students','attendance','grades','manuals','chapel','graduation','hostel','library','alumni','certificates','events','finance','portal','pending','tickets','progress','reprint','messages','discussions','coordinator-manual','fee-gate','lesson-pacing','meetings','reports','music-classes'],
-        assistant: ['dashboard','students','courses','lessons','attendance','grades','exams','manuals','staff','finance','communication','messages','sms','chapel','graduation','hostel','library','inventory','alumni','certificates','events','whatsapp','audit','idcards','questions','quizzes','submissions','notes','portal','pending','tickets','progress','settings','analytics','media','verify','reprint','discussions','regions','coverage','meetings','reports'],
+        assistant: ['dashboard','students','courses','lessons','attendance','grades','exams','manuals','staff','finance','communication','messages','sms','chapel','graduation','hostel','library','inventory','alumni','certificates','events','whatsapp','audit','idcards','questions','quizzes','submissions','notes','portal','pending','tickets','progress','settings','analytics','media','verify','reprint','discussions','regions','coverage','compare','meetings','reports'],
         music_teacher: ['dashboard','students','music-my-class','portal','tickets','discussions']
     };
     const base = perms[role] ? [...perms[role]] : [];
@@ -29787,17 +29787,74 @@ function renderPreviewBanner() {
     }
     bar.innerHTML = `<div style="background:#7c3aed;color:#fff;padding:8px 16px;font-size:13px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;"><span>👁 Previewing as <b>${escapeHtml(pc)}</b> coordinator — reads are scoped exactly as theirs. Writes and tabs stay yours.</span><button class="btn btn-sm" style="background:#fff;color:#7c3aed;font-weight:700;" onclick="exitPreview()">Exit preview</button></div>`;
 }
+// ---- Drill-down safe loading -------------------------------------------------
+// The drill-down is available to the overall admin AND to assistant admins.
+// Some tabs are switched off (by the administrator/owner via adminAccess /
+// assistantAccess, or by the user's own role). A denied tab must NEVER raise an
+// error ("finance", "payment", "Unable to load…", etc.); instead the
+// corresponding section is omitted and everything else still renders.
+const DRILL_STORE_TAB = {
+    students: 'students', staff: 'staff', users: 'users',
+    studyCenters: 'regions', regions: 'regions',
+    payments: 'finance', income: 'finance', expenses: 'finance', fees: 'finance', invoices: 'finance',
+    grades: 'grades', exams: 'exams', attendance: 'attendance'
+};
+function drillCurrentUser() {
+    try { return JSON.parse(sessionStorage.getItem('currentUser') || '{}'); } catch { return {}; }
+}
+function isAssistantAdmin(u) { return !!(u && u.role === 'assistant'); }
+function drillAccessMap(u) {
+    if (isAssistantAdmin(u)) {
+        return (typeof _assistantAccessCache !== 'undefined' && _assistantAccessCache && typeof _assistantAccessCache === 'object') ? _assistantAccessCache : null;
+    }
+    if (isAdminPrivileged(u)) return null; // admins/owner are never tab-limited by us here
+    return null;
+}
+function drillStoreAllowed(store, u) {
+    const user = u || drillCurrentUser();
+    if (isAdminPrivileged(user)) return true;
+    if (!isAssistantAdmin(user)) return true; // server still enforces; not our error path
+    const access = drillAccessMap(user);
+    if (!access) return true; // no config yet → allow; server still enforces
+    const tab = DRILL_STORE_TAB[store] || store;
+    if (access[tab] === false) return false;
+    // financial stores are also denied if the Finance tab is off
+    if ((store === 'payments' || store === 'income' || store === 'expenses' || store === 'fees' || store === 'invoices') && access['finance'] === false) return false;
+    return true;
+}
+function canDrillDown(u) {
+    const user = u || drillCurrentUser();
+    if (isAdminPrivileged(user)) return true;
+    if (isAssistantAdmin(user)) {
+        // Only require that the Compare screen itself isn't switched off.
+        try { return typeof getRolePermissions === 'function' ? getRolePermissions('assistant', user).includes('compare') : true; }
+        catch { return true; }
+    }
+    return false;
+}
+async function safeDrillBatch(stores, u) {
+    const user = u || drillCurrentUser();
+    const wanted = Array.isArray(stores) ? stores.slice() : [];
+    const requested = wanted.filter(s => drillStoreAllowed(s, user));
+    let batch = {};
+    try { batch = await dbGetBatch(requested); } catch (e) { batch = {}; }
+    const out = {};
+    wanted.forEach(s => { out[s] = Array.isArray(batch && batch[s]) ? batch[s] : []; });
+    return out;
+}
 async function renderCompare() {
     const box = document.getElementById('compare-content');
     if (!box) return;
     box.innerHTML = '<div style="color:var(--text-muted);text-align:center;padding:20px;">Loading country comparison…</div>';
     let isNetAdminInCompare = false;
-    try { const _cu = JSON.parse(sessionStorage.getItem('currentUser') || '{}'); isNetAdminInCompare = isAdminPrivileged(_cu); } catch {}
+    let _cu = {};
+    try { _cu = JSON.parse(sessionStorage.getItem('currentUser') || '{}'); isNetAdminInCompare = isAdminPrivileged(_cu); } catch {}
+    const canDrillDownCompare = canDrillDown(_cu);
+    const showFeesInCompare = drillStoreAllowed('payments', _cu);
     let countries = [];
     try { countries = await fetchCountries(); } catch {}
-    let d = {};
-    try { d = await dbGetBatch(['students', 'staff', 'users', 'studyCenters', 'regions', 'payments', 'grades', 'exams']); }
-    catch (e) { box.innerHTML = '<div style="color:var(--danger);text-align:center;padding:20px;">Unable to load data.</div>'; return; }
+    // A denied tab yields an empty list, never an error toast/message.
+    const d = await safeDrillBatch(['students', 'staff', 'users', 'studyCenters', 'regions', 'payments', 'grades', 'exams'], _cu);
     const stat = (label, val) => `<div style="background:var(--bg-input);border-radius:8px;padding:8px;text-align:center;"><div style="font-size:17px;font-weight:800;">${val}</div><div style="font-size:10px;color:var(--text-muted);">${label}</div></div>`;
     const stuById = {};
     (d.students || []).forEach(s => { stuById[s.id] = s; });
@@ -29812,22 +29869,22 @@ async function renderCompare() {
         const fees = (d.payments || []).filter(p => { const s = stuById[p.studentId]; return s && s.country === n; }).reduce((t, p) => t + (Number(p.amount) || 0), 0);
         const scores = (d.grades || []).filter(g => { const s = stuById[g.studentId]; return s && s.country === n && typeof g.score === 'number'; }).map(g => g.score);
         const avg = scores.length ? (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1) + '%' : '—';
-        return `<div class="card" style="margin-bottom:12px;"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;"><h3 style="margin:0;">${escapeHtml(c.brandName || n)}</h3><div style="display:flex;gap:8px;flex-wrap:wrap;">${isNetAdminInCompare ? `<button class="btn btn-primary btn-sm" data-name="${encodeURIComponent(n)}" onclick="compareDrill(decodeURIComponent(this.dataset.name))">🔍 Deep dive</button>` : ''}<button class="btn btn-outline btn-sm" data-name="${encodeURIComponent(n)}" onclick="previewAsCountry(decodeURIComponent(this.dataset.name))">👁 View as coordinator</button></div></div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:8px;margin-top:10px;">${stat('Students', students.length)}${stat('Staff', staff.length)}${stat('Coordinators', coords.length)}${stat('Centers', centers.length)}${stat('Regions', regions.length)}${stat('Exams', exams.length)}${stat('Fees', (typeof formatCurrency === 'function' ? formatCurrency(fees) : fees))}${stat('Avg grade', avg)}</div></div>`;
+        return `<div class="card" style="margin-bottom:12px;"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;"><h3 style="margin:0;">${escapeHtml(c.brandName || n)}</h3><div style="display:flex;gap:8px;flex-wrap:wrap;">${canDrillDownCompare ? `<button class="btn btn-primary btn-sm" data-name="${encodeURIComponent(n)}" onclick="compareDrill(decodeURIComponent(this.dataset.name))">🔍 Deep dive</button>` : ''}<button class="btn btn-outline btn-sm" data-name="${encodeURIComponent(n)}" onclick="previewAsCountry(decodeURIComponent(this.dataset.name))">👁 View as coordinator</button></div></div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:8px;margin-top:10px;">${stat('Students', students.length)}${stat('Staff', staff.length)}${stat('Coordinators', coords.length)}${stat('Centers', centers.length)}${stat('Regions', regions.length)}${stat('Exams', exams.length)}${showFeesInCompare ? stat('Fees', (typeof formatCurrency === 'function' ? formatCurrency(fees) : fees)) : ''}${stat('Avg grade', avg)}</div></div>`;
     }).join('');
     const un = (arr) => (arr || []).filter(r => r && !r.country).length;
     const unCard = `<div class="card" style="margin-bottom:12px;border-style:dashed;"><h4 style="margin:0 0 4px;">Unassigned (visible to all)</h4><div style="font-size:12px;color:var(--text-muted);">Students: ${un(d.students)} · Staff: ${un(d.staff)} · Centers: ${un(d.studyCenters)} · Regions: ${un(d.regions)}</div></div>`;
     box.innerHTML = (countries.length ? '' : '<div style="color:var(--text-muted);text-align:center;padding:12px;">No countries configured yet — add them in Settings → Countries.</div>') + cards + unCard;
 }
 
-// Deep dive for the overall admin: country → regions → study centers → students.
-// Uses the data already loaded by renderCompare() (students/staff/users/centers/
-// regions/payments/grades/exams) so this is pure presentation, no extra reads.
+// Deep dive: country → regions → study centers → students.
+// Available to the overall admin AND assistant admins. Denied tabs
+// (finance/payment/grades/exams/etc. switched off by the owner/admin or by
+// the user's own role) are silently omitted; no error is ever raised.
 async function compareDrill(country) {
-    const d = {};
-    try { d['batch'] = await dbGetBatch(['students', 'staff', 'users', 'studyCenters', 'regions', 'payments', 'grades', 'exams']); }
-    catch (e) { return showToast('Unable to load drill-down data', { type: 'danger' }); }
-    const B = d.batch;
+    const user = drillCurrentUser();
+    const canFees = drillStoreAllowed('payments', user);
+    const B = await safeDrillBatch(['students', 'staff', 'users', 'studyCenters', 'regions', 'payments', 'grades', 'exams'], user);
     const students = (B.students || []).filter(s => s.country === country);
     const staff = (B.staff || []).filter(s => s.country === country);
     const coords = (B.users || []).filter(u => u.role === 'coordinator' && u.country === country);
@@ -29838,7 +29895,7 @@ async function compareDrill(country) {
     const studentRows = students.map(s => {
         const center = centerById[s.studyCenterId] ? centerById[s.studyCenterId].name : '—';
         const fees = (B.payments || []).filter(p => String(p.studentId) === String(s.id)).reduce((t, p) => t + (Number(p.amount) || 0), 0);
-        return `<tr><td style="font-size:12px;"><b>${escapeHtml(s.name)}</b>${s.admissionNumber ? `<br><small style="opacity:.7;">${escapeHtml(s.admissionNumber)}</small>` : ''}</td><td style="font-size:11px;">${escapeHtml(s.program || '—')}</td><td style="font-size:11px;">${escapeHtml(center)}</td><td style="font-size:11px;">${s.phone ? `<a href="tel:${escapeHtml(s.phone)}" style="color:var(--accent);">${escapeHtml(s.phone)}</a>` : '—'}</td><td style="font-size:11px;">${escapeHtml(s.status || '—')}</td><td style="font-size:11px;">${formatCurrency(fees)}</td><td><button class="btn btn-outline btn-sm" onclick="showStudentDetail('${country.replace(/'/g, "\\'")}','${String(s.id).replace(/'/g, "\\'")}')">👁</button></td></tr>`;
+        return `<tr><td style="font-size:12px;"><b>${escapeHtml(s.name)}</b>${s.admissionNumber ? `<br><small style="opacity:.7;">${escapeHtml(s.admissionNumber)}</small>` : ''}</td><td style="font-size:11px;">${escapeHtml(s.program || '—')}</td><td style="font-size:11px;">${escapeHtml(center)}</td><td style="font-size:11px;">${s.phone ? `<a href="tel:${escapeHtml(s.phone)}" style="color:var(--accent);">${escapeHtml(s.phone)}</a>` : '—'}</td><td style="font-size:11px;">${escapeHtml(s.status || '—')}</td>${canFees ? `<td style="font-size:11px;">${formatCurrency(fees)}</td>` : ''}<td><button class="btn btn-outline btn-sm" onclick="showStudentDetail('${country.replace(/'/g, "\\'")}','${String(s.id).replace(/'/g, "\\'")}')">👁</button></td></tr>`;
     }).join('');
     const regionRows = regions.map(r => {
         const cIds = centers.filter(c => c.regionId === r.id).map(c => c.id);
@@ -29856,15 +29913,16 @@ async function compareDrill(country) {
     } else {
         html += `<div style="font-weight:700;font-size:12px;margin:8px 0 4px;color:var(--accent);">Study Centers (${centers.length})</div><div style="font-size:11px;color:var(--text-muted);padding:4px 0 8px;">No regions yet — centers have no region binding.</div>${centers.map(c => `<div class="event-item" style="cursor:pointer;" onclick="compareDrillCenter('${country.replace(/'/g, "\\'")}','${String(c.id).replace(/'/g, "\\'")}')"><span><b>${escapeHtml(c.name)}</b></span><span style="color:var(--accent);font-size:11px;">${students.filter(s => String(s.studyCenterId) === String(c.id)).length} students →</span></div>`).join('')}`;
     }
+    const colSpan = canFees ? 7 : 6;
     html += `<div style="border-top:1px solid var(--border);margin-top:12px;padding-top:10px;"><div style="font-weight:700;font-size:12px;margin-bottom:4px;color:var(--accent);">Students in ${escapeHtml(country)} (${students.length})</div>
-    <div style="max-height:320px;overflow:auto;"><table style="width:100%;border-collapse:collapse;"><thead><tr style="border-bottom:1px solid var(--border);text-align:left;"><th style="padding:6px;font-size:11px;">Student</th><th style="padding:6px;font-size:11px;">Program</th><th style="padding:6px;font-size:11px;">Study Center</th><th style="padding:6px;font-size:11px;">Phone</th><th style="padding:6px;font-size:11px;">Status</th><th style="padding:6px;font-size:11px;">Fees Paid</th><th style="padding:6px;font-size:11px;"></th></tr></thead><tbody>${studentRows || '<tr><td colspan="7" style="text-align:center;padding:16px;font-size:11px;color:var(--text-muted);">No students registered in this country.</td></tr>'}</tbody></table></div></div>`;
+    <div style="max-height:320px;overflow:auto;"><table style="width:100%;border-collapse:collapse;"><thead><tr style="border-bottom:1px solid var(--border);text-align:left;"><th style="padding:6px;font-size:11px;">Student</th><th style="padding:6px;font-size:11px;">Program</th><th style="padding:6px;font-size:11px;">Study Center</th><th style="padding:6px;font-size:11px;">Phone</th><th style="padding:6px;font-size:11px;">Status</th>${canFees ? '<th style="padding:6px;font-size:11px;">Fees Paid</th>' : ''}<th style="padding:6px;font-size:11px;"></th></tr></thead><tbody>${studentRows || `<tr><td colspan="${colSpan}" style="text-align:center;padding:16px;font-size:11px;color:var(--text-muted);">No students registered in this country.</td></tr>`}</tbody></table></div></div>`;
     showModal('📊 Deep Dive — ' + escapeHtml(country), html);
 }
 async function compareDrillRegion(country, regionId) {
-    const d = {};
-    try { d.batch = await dbGetBatch(['students', 'studyCenters', 'regions', 'payments']); }
-    catch (e) { return showToast('Unable to load region data', { type: 'danger' }); }
-    const B = d.batch;
+    const user = drillCurrentUser();
+    const canFees = drillStoreAllowed('payments', user);
+    // A denied tab yields an empty list, never an error.
+    const B = await safeDrillBatch(['students', 'studyCenters', 'regions', 'payments'], user);
     const region = (B.regions || []).find(r => r.id === regionId) || { id: regionId, name: regionId };
     const centers = (B.studyCenters || []).filter(c => c.country === country && c.regionId === regionId);
     const students = (B.students || []).filter(s => s.country === country);
@@ -29874,31 +29932,35 @@ async function compareDrillRegion(country, regionId) {
     <div style="margin-top:10px;">${centers.length ? centers.map(c => {
         const sCount = students.filter(s => String(s.studyCenterId) === String(c.id)).length;
         const fees = students.filter(s => String(s.studyCenterId) === String(c.id)).reduce((t, s) => t + (B.payments || []).filter(p => String(p.studentId) === String(s.id)).reduce((x, p) => x + (Number(p.amount) || 0), 0), 0);
-        return `<div class="event-item" style="cursor:pointer;" onclick="compareDrillCenter('${country.replace(/'/g, "\\'")}','${String(c.id).replace(/'/g, "\\'")}')"><span><b>${escapeHtml(c.name)}</b> <span class="badge badge-info">${sCount} students</span></span><span style="font-size:11px;color:var(--text-muted);">${formatCurrency(fees)} paid →</span></div>`;
+        return `<div class="event-item" style="cursor:pointer;" onclick="compareDrillCenter('${country.replace(/'/g, "\\'")}','${String(c.id).replace(/'/g, "\\'")}')"><span><b>${escapeHtml(c.name)}</b> <span class="badge badge-info">${sCount} students</span></span><span style="font-size:11px;color:var(--text-muted);">${canFees ? formatCurrency(fees) + ' paid' : sCount + ' students'} →</span></div>`;
     }).join('') : '<div style="color:var(--text-muted);font-size:12px;padding:10px;">No study centers in this region.</div>'}</div>`;
     showModal('Study Centers — ' + escapeHtml(region.name), html);
 }
 async function compareDrillCenter(country, centerId) {
-    const d = {};
-    try { d.batch = await dbGetBatch(['students', 'studyCenters', 'regions', 'payments', 'grades']); }
-    catch (e) { return showToast('Unable to load center data', { type: 'danger' }); }
-    const B = d.batch;
+    const user = drillCurrentUser();
+    const canFees = drillStoreAllowed('payments', user);
+    // A denied tab yields an empty list, never an error.
+    const B = await safeDrillBatch(['students', 'studyCenters', 'regions', 'payments', 'grades'], user);
     const center = (B.studyCenters || []).find(c => String(c.id) === String(centerId)) || { id: centerId, name: centerId };
     const students = (B.students || []).filter(s => s.country === country && String(s.studyCenterId) === String(centerId));
     const rows = students.map(s => {
         const fees = (B.payments || []).filter(p => String(p.studentId) === String(s.id)).reduce((t, p) => t + (Number(p.amount) || 0), 0);
-        return `<tr><td style="font-size:12px;"><b>${escapeHtml(s.name)}</b>${s.admissionNumber ? `<br><small style="opacity:.7;">${escapeHtml(s.admissionNumber)}</small>` : ''}</td><td style="font-size:11px;">${s.phone ? `<a href="tel:${escapeHtml(s.phone)}" style="color:var(--accent);">${escapeHtml(s.phone)}</a>` : '—'}</td><td style="font-size:11px;">${escapeHtml(s.program || '—')}</td><td style="font-size:11px;">${formatCurrency(fees)}</td><td><button class="btn btn-outline btn-sm" onclick="showStudentDetail('${country.replace(/'/g, "\\'")}','${String(s.id).replace(/'/g, "\\'")}')">👁</button></td></tr>`;
+        return `<tr><td style="font-size:12px;"><b>${escapeHtml(s.name)}</b>${s.admissionNumber ? `<br><small style="opacity:.7;">${escapeHtml(s.admissionNumber)}</small>` : ''}</td><td style="font-size:11px;">${s.phone ? `<a href="tel:${escapeHtml(s.phone)}" style="color:var(--accent);">${escapeHtml(s.phone)}</a>` : '—'}</td><td style="font-size:11px;">${escapeHtml(s.program || '—')}</td>${canFees ? `<td style="font-size:11px;">${formatCurrency(fees)}</td>` : ''}<td><button class="btn btn-outline btn-sm" onclick="showStudentDetail('${country.replace(/'/g, "\\'")}','${String(s.id).replace(/'/g, "\\'")}')">👁</button></td></tr>`;
     }).join('');
+    const colSpan = canFees ? 5 : 4;
     const html = `<div style="font-weight:700;font-size:13px;margin-bottom:10px;">🏫 ${escapeHtml(country)} → ${escapeHtml(center.name)}</div>
     <button class="btn btn-outline btn-sm" onclick="compareDrill('${country.replace(/'/g, "\\'")}')">← Back</button>
-    <div style="max-height:380px;overflow:auto;margin-top:10px;"><table style="width:100%;border-collapse:collapse;"><thead><tr style="border-bottom:1px solid var(--border);text-align:left;"><th style="padding:6px;font-size:11px;">Student</th><th style="padding:6px;font-size:11px;">Phone</th><th style="padding:6px;font-size:11px;">Program</th><th style="padding:6px;font-size:11px;">Fees Paid</th><th style="padding:6px;font-size:11px;"></th></tr></thead><tbody>${rows || '<tr><td colspan="5" style="text-align:center;padding:16px;font-size:11px;color:var(--text-muted);">No students at this center.</td></tr>'}</tbody></table></div>`;
+    <div style="max-height:380px;overflow:auto;margin-top:10px;"><table style="width:100%;border-collapse:collapse;"><thead><tr style="border-bottom:1px solid var(--border);text-align:left;"><th style="padding:6px;font-size:11px;">Student</th><th style="padding:6px;font-size:11px;">Phone</th><th style="padding:6px;font-size:11px;">Program</th>${canFees ? '<th style="padding:6px;font-size:11px;">Fees Paid</th>' : ''}<th style="padding:6px;font-size:11px;"></th></tr></thead><tbody>${rows || `<tr><td colspan="${colSpan}" style="text-align:center;padding:16px;font-size:11px;color:var(--text-muted);">No students at this center.</td></tr>`}</tbody></table></div>`;
     showModal('Students — ' + escapeHtml(center.name), html);
 }
 async function showStudentDetail(country, studentId) {
-    const d = {};
-    try { d.batch = await dbGetBatch(['students', 'studyCenters', 'payments', 'grades', 'attendance', 'exams']); }
-    catch (e) { return showToast('Unable to load student detail', { type: 'danger' }); }
-    const B = d.batch;
+    const user = drillCurrentUser();
+    const canFees = drillStoreAllowed('payments', user);
+    const canGrades = drillStoreAllowed('grades', user);
+    const canAttendance = drillStoreAllowed('attendance', user);
+    const canExams = drillStoreAllowed('exams', user);
+    // A denied tab yields an empty list, never an error about finance/payment/etc.
+    const B = await safeDrillBatch(['students', 'studyCenters', 'payments', 'grades', 'attendance', 'exams'], user);
     const s = (B.students || []).find(st => String(st.id) === String(studentId));
     if (!s) return showToast('Student not found', { type: 'danger' });
     const center = (B.studyCenters || []).find(c => String(c.id) === String(s.studyCenterId));
@@ -29909,7 +29971,7 @@ async function showStudentDetail(country, studentId) {
     const examsTaken = (B.exams || []).filter(e => String(e.studentId) === String(s.id));
     const kv = (l, v) => `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px dotted var(--border);"><span style="font-size:12px;color:var(--text-muted);">${l}</span><span style="font-size:12px;font-weight:600;">${v}</span></div>`;
     const html = `<div style="font-weight:700;font-size:13px;margin-bottom:10px;">🎓 ${escapeHtml(s.name)}</div>
-    <div style="font-size:12px;background:var(--bg-input);border-radius:10px;padding:12px;margin-bottom:12px;">${kv('Admission No.', escapeHtml(s.admissionNumber || '—'))}${kv('Program', escapeHtml(s.program || '—'))}${kv('Status', escapeHtml(s.status || '—'))}${kv('Study Center', escapeHtml(center ? center.name : '—'))}${kv('Country', escapeHtml(s.country || country))}${kv('Phone', s.phone ? escapeHtml(s.phone) : '—')}${s.email ? kv('Email', escapeHtml(s.email)) : ''}${s.address ? kv('Address', escapeHtml(s.address)) : ''}${kv('Total Fees Paid', formatCurrency(fees))}${kv('Attendance Count', paidCount)}${kv('Grades Recorded', grades.length)}${kv('Exams Taken', examsTaken.length)}</div>
+    <div style="font-size:12px;background:var(--bg-input);border-radius:10px;padding:12px;margin-bottom:12px;">${kv('Admission No.', escapeHtml(s.admissionNumber || '—'))}${kv('Program', escapeHtml(s.program || '—'))}${kv('Status', escapeHtml(s.status || '—'))}${kv('Study Center', escapeHtml(center ? center.name : '—'))}${kv('Country', escapeHtml(s.country || country))}${kv('Phone', s.phone ? escapeHtml(s.phone) : '—')}${s.email ? kv('Email', escapeHtml(s.email)) : ''}${s.address ? kv('Address', escapeHtml(s.address)) : ''}${canFees ? kv('Total Fees Paid', formatCurrency(fees)) : ''}${canAttendance ? kv('Attendance Count', paidCount) : ''}${canGrades ? kv('Grades Recorded', grades.length) : ''}${canExams ? kv('Exams Taken', examsTaken.length) : ''}</div>
     <button class="btn btn-outline btn-sm" onclick="compareDrillCenter('${country.replace(/'/g, "\\'")}','${center ? String(center.id).replace(/'/g, "\\'") : ''}')">← Back to center</button>`;
     showModal('Student Detail — ' + escapeHtml(country), html);
 }
