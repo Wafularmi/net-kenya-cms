@@ -9783,9 +9783,9 @@ function studentSearchFieldHtml(prefillId, prefillName) {
     const selId = prefillId || '';
     const selName = prefillName || '';
     return `<div class="form-group" style="position:relative;"><label>Student <span style="font-size:11px;font-weight:400;color:var(--text-muted);">— search by name or ID</span></label>
-        <input type="text" id="pay-student-search" placeholder="Type student name or ID..." autocomplete="off" value="${escapeHtml(selName)}" style="width:100%;padding:6px 8px;font-size:13px;border:1px solid var(--border);border-radius:6px;box-sizing:border-box;">
+        <input type="text" id="pay-student-search" placeholder="Type student name or ID..." autocomplete="off" value="${escapeHtml(selName)}" style="width:100%;padding:6px 8px;font-size:13px;color:var(--text);background:var(--bg-input);border:1px solid var(--border);border-radius:6px;box-sizing:border-box;">
         <input type="hidden" id="pay-student" value="${escapeHtml(selId)}">
-        <div id="pay-student-list" style="position:absolute;top:100%;left:0;right:0;max-height:260px;overflow-y:auto;border:1px solid var(--border);border-top:none;border-radius:0 0 6px 6px;background:#fff;z-index:1000;display:none;box-shadow:0 4px 12px rgba(0,0,0,0.15);"></div>
+        <div id="pay-student-list" style="position:absolute;top:100%;left:0;right:0;max-height:260px;overflow-y:auto;border:1px solid var(--border);border-top:none;border-radius:0 0 6px 6px;background:var(--bg-card);color:var(--text);z-index:1000;display:none;box-shadow:0 4px 12px rgba(0,0,0,0.15);"></div>
     </div>`;
 }
 async function setupStudentSearch() {
@@ -9811,8 +9811,8 @@ async function setupStudentSearch() {
             div.style.cursor = 'pointer';
             div.style.fontSize = '13px';
             div.style.borderBottom = '1px solid var(--border)';
-            div.innerHTML = `<div style="font-weight:600;">${escapeHtml(s.name)}</div><div style="font-size:11px;color:var(--text-muted);">${escapeHtml(s.id)}${s.admissionNumber ? ' • ' + escapeHtml(s.admissionNumber) : ''}</div>`;
-            div.onmouseover = () => { div.style.background = 'var(--accent-light)'; };
+            div.innerHTML = `<div style="font-weight:700;color:var(--primary-light,#3b82f6);">${escapeHtml(s.name)}</div><div style="font-size:11px;color:var(--text-secondary);">${escapeHtml(s.id)}${s.admissionNumber ? ' • ' + escapeHtml(s.admissionNumber) : ''}</div>`;
+            div.onmouseover = () => { div.style.background = 'rgba(59,130,246,0.14)'; };
             div.onmouseout = () => { div.style.background = ''; };
             div.onclick = () => {
                 input.value = s.name;
