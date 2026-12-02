@@ -508,6 +508,7 @@ async function getProgramsList() {
     return [];
 }
 let _academicCache = null;
+let _feeStructureCache = null;
 let _coordinatorAccessCache = null;
 let _assistantAccessCache = null;
 async function initCoordinatorAccessCache() {
@@ -529,6 +530,19 @@ async function initAdminAccessCache() {
 }
 async function initAcademicCache() {
     _academicCache = await dbGet('settings', 'academic');
+    // Finance → Fee Structure is a separate store. Load it into a cache so the
+    // synchronous fee resolver can use it as a fallback without doing a request
+    // for every row render. It is globally readable, so every role can load it.
+    try {
+        const list = await dbGetAll('feeStructure');
+        const map = {};
+        (list || []).forEach(f => {
+            if (!f || !f.program) return;
+            const amt = Number(f.amount) || 0;
+            if (amt > 0) map[String(f.program).trim()] = amt;
+        });
+        _feeStructureCache = map;
+    } catch (e) { _feeStructureCache = _feeStructureCache || {}; }
 }
 function invalidateAcademicCache() {
     _academicCache = null;
@@ -543,11 +557,17 @@ function getCachedProgramFee(program) {
     if (!program || !_academicCache || !_academicCache.programFees) return 0;
     return _academicCache.programFees[program] || 0;
 }
+function getCachedFeeStructureFee(program) {
+    if (!program || !_feeStructureCache) return 0;
+    return _feeStructureCache[String(program).trim()] || 0;
+}
 async function getStudentFee(student) {
     if (!student) return 0;
+    const own = Number(student.feeAmount) || 0;
     const programFee = await getProgramFee(student.program);
-    if (programFee > 0) return programFee;
-    return student.feeAmount || 0;
+    const fee = own > 0 ? own : (programFee > 0 ? programFee : getCachedFeeStructureFee(student.program));
+    const cap = feeRule('ceiling');
+    return cap > 0 ? Math.min(fee, cap) : fee;
 }
 function computeCGPA(grades, courses) {
     let totalPoints = 0, totalCredits = 0;
@@ -559,10 +579,20 @@ function computeCGPA(grades, courses) {
     }
     return totalCredits > 0 ? totalPoints / totalCredits : 0;
 }
+// The ONE authoritative tuition fee for a student, used by every balance
+// screen. Precedence matches the server (student record first, then the
+// central program fee, then the Fee Structure table):
+//   1. student.feeAmount  — the fee explicitly set/edited on the student;
+//   2. academic.programFees[program] — the program's default fee;
+//   3. feeStructure[program] — Finance → Fee Structure entry;
+//   4. 0 (no fee configured).
+// A configured ceiling still caps the result.
 function getCachedStudentFee(student) {
     if (!student) return 0;
+    const own = Number(student.feeAmount) || 0;
     const programFee = getCachedProgramFee(student.program);
-    const fee = programFee > 0 ? programFee : (student.feeAmount || 0);
+    const structureFee = getCachedFeeStructureFee(student.program);
+    const fee = own > 0 ? own : (programFee > 0 ? programFee : structureFee);
     const cap = feeRule('ceiling');
     return cap > 0 ? Math.min(fee, cap) : fee;
 }
@@ -5393,16 +5423,25 @@ async function quickEnrollStudent() {
 }
 
 async function renderStudents() {
-    const batchResult = await dbGetBatch(['students', 'payments', 'studyCenters']);
+    const batchResult = await dbGetBatch(['students', 'payments', 'studyCenters', 'waivers']);
     const students = batchResult.students || [];
     const payments = batchResult.payments || [];
     const centers = batchResult.studyCenters || [];
+    const waivers = batchResult.waivers || [];
+    // Only TUITION payments count toward the tuition balance; graduation (and
+    // any other account) payments must never make a student look cleared.
+    // Coerce to Number so legacy string amounts cannot concatenate into a
+    // bogus "paid" total.
     const paymentsByStudentId = {};
     payments.forEach(payment => {
-        if (!paymentsByStudentId[payment.studentId]) {
-            paymentsByStudentId[payment.studentId] = 0;
-        }
-        paymentsByStudentId[payment.studentId] += payment.amount;
+        if (!isTuitionPayment(payment)) return;
+        const amt = Number(payment.amount) || 0;
+        paymentsByStudentId[payment.studentId] = (paymentsByStudentId[payment.studentId] || 0) + amt;
+    });
+    const waivedByStudentId = {};
+    waivers.forEach(w => {
+        if (!w) return;
+        waivedByStudentId[w.studentId] = (waivedByStudentId[w.studentId] || 0) + (Number(w.amount) || 0);
     });
     const campusSel = document.getElementById('student-filter-campus');
     if (campusSel) {
@@ -5450,7 +5489,8 @@ async function renderStudents() {
     filtered.sort((a, b) => new Date(b.enrollDate) - new Date(a.enrollDate));
 document.getElementById('students-body').innerHTML = filtered.map(s => {
         const paid = paymentsByStudentId[s.id] || 0;
-        const balance = getCachedStudentFee(s) - paid;
+        const waived = waivedByStudentId[s.id] || 0;
+        const balance = getCachedStudentFee(s) - paid - waived;
         const center = centers.find(c => c.id === s.studyCenterId);
         const statusClass = s.status === 'active' ? 'success' : s.status === 'inactive' ? 'secondary' : s.status === 'graduated' ? 'info' : s.status === 'suspended' ? 'warning' : 'danger';
         const phone = s.phone || '';
@@ -9500,7 +9540,7 @@ document.addEventListener('change', function(e) { if (e.target.id === 'exam-tota
 async function renderFinance() {
     const currentUser = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
     if (currentUser.role === 'student') return renderStudentFinance(currentUser);
-        const batch = await dbGetBatch(['payments','students','income','expenses']);
+        const batch = await dbGetBatch(['payments','students','income','expenses','waivers']);
     const allStudents = batch.students;
     const scopeV = viewerScope();
     let students = allStudents;
@@ -9536,7 +9576,9 @@ async function renderFinance() {
     const netBalance = totalIncome - totalExpenses;
     const monthNet = (monthPaid + monthOtherIncome) - monthExpenses;
     const totalFees = students.reduce((s, st) => s + getCachedStudentFee(st), 0);
-    const outstanding = totalFees - totalPaid;
+    const totalWaived = (batch.waivers || []).filter(w => regionalStudentIds.has(w.studentId))
+        .reduce((s, w) => s + (Number(w.amount) || 0), 0);
+    const outstanding = Math.max(0, totalFees - totalPaid - totalWaived);
     const gradCollected = gradTotal;
     const gradDue = students.reduce((s, st) => s + getGraduationFee(st), 0);
     const gradOut = Math.max(0, gradDue - gradCollected);
@@ -27903,17 +27945,25 @@ async function printContactsPDF(centerId) {
     logAudit('printed', 'contacts-report', {});
 }
 function coverageFeeOf(student, d) {
-    if (student && Number(student.feeAmount) > 0) return Number(student.feeAmount);
-    try {
-        const pf = d && d.academic && d.academic.programFees;
-        if (pf && student && student.program && Number(pf[student.program]) > 0) return Number(pf[student.program]);
-    } catch {}
-    return 0;
+    if (!student) return 0;
+    // Same precedence as getCachedStudentFee so printed reports agree with the
+    // on-screen balances: student record → program default → Fee Structure.
+    let fee = Number(student.feeAmount) || 0;
+    if (!(fee > 0)) {
+        try {
+            const pf = d && d.academic && d.academic.programFees;
+            if (pf && student.program && Number(pf[student.program]) > 0) fee = Number(pf[student.program]);
+        } catch {}
+    }
+    if (!(fee > 0)) fee = getCachedFeeStructureFee(student.program);
+    const cap = feeRule('ceiling');
+    return cap > 0 ? Math.min(fee, cap) : fee;
 }
 async function financeRowsFor(centerIds, d) {
     const students = d.students.filter(s => centerIds.includes(s.studyCenterId || ''));
     return students.map(s => {
-        const paid = (d.payments || []).filter(p => String(p.studentId) === String(s.id)).reduce((x, p) => x + (Number(p.amount) || 0), 0);
+        // Tuition balance must ignore graduation/other-account payments.
+        const paid = (d.payments || []).filter(p => String(p.studentId) === String(s.id) && isTuitionPayment(p)).reduce((x, p) => x + (Number(p.amount) || 0), 0);
         const waived = waiverTotalFor(s.id, d.waivers || []);
         const fee = coverageFeeOf(s, d);
         return { name: s.name, adm: s.admissionNumber || s.id, phone: s.phone || '', fee, paid: paid + waived, waived, bal: Math.max(0, fee - paid - waived) };
