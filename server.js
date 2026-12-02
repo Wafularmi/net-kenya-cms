@@ -1622,6 +1622,10 @@ function isOwnerOrAdminUser(user) {
     const u = user.user || user;
     return u.role === 'admin' || u.role === 'owner' || u.isOwner === true || isOwnerUser(user);
 }
+// Destructive operations (deleting lessons, students, courses, or any other
+// record) are reserved for the owner and the overall administrator. Staff roles
+// can still create and edit, but never remove data through the API.
+function canDeleteData(user) { return isOwnerOrAdminUser(user); }
 function asAuthorisedUser(u) {
     if (!u) return u;
     if (u.role === 'owner') return Object.assign({}, u, { role: 'admin', isOwner: true });
@@ -7398,7 +7402,7 @@ function handleAPI(req, res) {
     // DELETE /api/countries/:name — remove a country (admin only)
     if (parts.length >= 3 && parts[1] === 'countries' && req.method === 'DELETE') {
         const user = getRequestUser(req);
-        if (!user || user.role !== 'admin') return json(res, 403, { error: 'Admin only' });
+        if (!canDeleteData(user)) return json(res, 403, { error: 'Only the owner or an administrator can delete data' });
         const name = decodeURIComponent(parts[2]);
         const countriesSetting = (db.settings || []).find(s => s.key === 'countries');
         if (countriesSetting) {
@@ -8436,9 +8440,11 @@ user = { username: candidate.phone, password: hashPassword(candidate.admissionNu
                 delete safeUser.warned1;
                 delete safeUser.warned2;
 
-                // Admins get a maintenance bypass token so they can refresh the page
-                // and still load the app while maintenance mode is active.
-                if (user.role === 'admin') safeUser.mt_bypass = issueMaintenanceBypass(user.username);
+                // Owner and admin both have full privileges, so both can sign in
+                // and keep working while maintenance mode is active. The bypass
+                // cookie lets them refresh / reload the app past the maintenance
+                // page and call data APIs.
+                if (user.role === 'admin' || user.role === 'owner' || user.isOwner === true) safeUser.mt_bypass = issueMaintenanceBypass(user.username);
 
                 // Server-verified session token for ALL authenticated API calls.
                 safeUser.session_token = issueSession(user.username, { deviceId, ip: clientIp(req), country: requestCountryCode(req) });
@@ -9403,7 +9409,7 @@ function decodeHtmlEntities(s) {
     // DELETE /api/media/:id — remove a media upload
     if (parts.length === 3 && parts[1] === 'media' && req.method === 'DELETE') {
         const authUser = getRequestUser(req);
-        if (!authUser || !['admin', 'assistant', 'coordinator'].includes(authUser.role)) return json(res, 403, { error: 'Admin access required' });
+        if (!canDeleteData(authUser)) return json(res, 403, { error: 'Only the owner or an administrator can delete data' });
         const id = decodeURIComponent(parts[2] || '');
         const before = (db.mediaUploads || []).length;
         db.mediaUploads = (db.mediaUploads || []).filter(r => r && String(r.id) !== id);
@@ -10823,7 +10829,7 @@ function decodeHtmlEntities(s) {
     if (parts[1] === 'doc-content' && req.method === 'DELETE' && parts.length === 3) {
         if (isMaintenanceActive() && !isAdminRequest(req)) return maintenanceBlocked(res);
         const user = getRequestUser(req);
-        if (!canAccessStore(user, 'certificates', 'DELETE')) return json(res, 403, { error: 'Forbidden' });
+        if (!canDeleteData(user)) return json(res, 403, { error: 'Only the owner or an administrator can delete data' });
         const file = docPath(parts[2]);
         try { if (fs.existsSync(file)) fs.unlinkSync(file); json(res, 200, { ok: true }); }
         catch (e) { json(res, 500, { error: e.message || e }); }
@@ -11047,9 +11053,7 @@ return json(res, 200, result);
     if (parts.length >= 3 && parts[1] === 'db' && parts[2] === 'settings' && parts[3] === 'prune-audit' && req.method === 'DELETE') {
         if (isMaintenanceActive() && !isAdminRequest(req)) return maintenanceBlocked(res);
         const user = getRequestUser(req);
-        if (!canAccessStore(user, 'settings', req.method) || user.role !== 'admin') {
-            return json(res, 403, { error: 'Admin only' });
-        }
+        if (!canDeleteData(user)) return json(res, 403, { error: 'Only the owner or an administrator can delete data' });
         const keepCount = parseInt(urlObj.searchParams.get('keep')) || 0;
         if (keepCount > 0) {
             db.audit = db.audit.slice(-keepCount);
@@ -11069,9 +11073,7 @@ return json(res, 200, result);
     if (parts.length >= 3 && parts[1] === 'db' && parts[2] === 'settings' && parts[3] === 'prune-login-events' && req.method === 'DELETE') {
         if (isMaintenanceActive() && !isAdminRequest(req)) return maintenanceBlocked(res);
         const user = getRequestUser(req);
-        if (!canAccessStore(user, 'settings', req.method) || user.role !== 'admin') {
-            return json(res, 403, { error: 'Admin only' });
-        }
+        if (!canDeleteData(user)) return json(res, 403, { error: 'Only the owner or an administrator can delete data' });
         const result = pruneLoginEvents({
             clearAll: urlObj.searchParams.get('clear') === '1',
             days: parseInt(urlObj.searchParams.get('days')) || 0,
@@ -11090,6 +11092,12 @@ return json(res, 200, result);
 
         // Authorization check
         const user = getRequestUser(req);
+        // Global deletion rule: no role other than the owner/admin may remove
+        // any record (lessons, students, courses, or any other store), even if
+        // a store-level rule would otherwise allow that role to write.
+        if (req.method === 'DELETE' && !canDeleteData(user)) {
+            return json(res, 403, { error: 'Only the owner or an administrator can delete data' });
+        }
         // Students may NOT write users — EXCEPT their own terms-acceptance record,
         // which is read by the Terms modal at login. The PUT handler below still
         // verifies ownership and limits the mutated fields.
@@ -11821,7 +11829,7 @@ if (store === 'settings' && value.key === 'assistantAccess' && (!user || user.ro
 
         // DELETE /api/db/:store  â€” clear entire store
         if (req.method === 'DELETE' && !key) {
-            if (!user || user.role !== 'admin') return json(res, 403, { error: 'Admin only' });
+            if (!canDeleteData(user)) return json(res, 403, { error: 'Only the owner or an administrator can delete data' });
             const before = db[store].length;
             db[store] = [];
             if (isLogStore(store)) clearLogArchive(store);
@@ -11973,6 +11981,7 @@ if (parts[1] === 'discussions') {
                     const parsed = JSON.parse(body);
                     const { action, content } = parsed;
                     if (!['pin', 'lock', 'unpin', 'unlock', 'delete', 'reply', 'like'].includes(action)) return json(res, 400, { error: 'Invalid action' });
+                    if (action === 'delete' && !canDeleteData(dUser)) return json(res, 403, { error: 'Only the owner or an administrator can delete data' });
                     if (!isModerator && !['reply', 'like'].includes(action)) return json(res, 403, { error: 'Insufficient permissions' });
                     const discussions = db.discussions || [];
                     const idx = discussions.findIndex(d => d.id === messageId && d.courseId === courseId);

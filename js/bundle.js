@@ -9779,35 +9779,93 @@ function requireFinanceRole() {
     if (!hasFinanceManage()) { showToast('Access denied: Only finance officers and admins can manage payments.', { type: 'danger' }); return false; }
     return true;
 }
+function studentSearchFieldHtml(prefillId, prefillName) {
+    const selId = prefillId || '';
+    const selName = prefillName || '';
+    return `<div class="form-group" style="position:relative;"><label>Student <span style="font-size:11px;font-weight:400;color:var(--text-muted);">— search by name or ID</span></label>
+        <input type="text" id="pay-student-search" placeholder="Type student name or ID..." autocomplete="off" value="${escapeHtml(selName)}" style="width:100%;padding:6px 8px;font-size:13px;border:1px solid var(--border);border-radius:6px;box-sizing:border-box;">
+        <input type="hidden" id="pay-student" value="${escapeHtml(selId)}">
+        <div id="pay-student-list" style="position:absolute;top:100%;left:0;right:0;max-height:260px;overflow-y:auto;border:1px solid var(--border);border-top:none;border-radius:0 0 6px 6px;background:#fff;z-index:1000;display:none;box-shadow:0 4px 12px rgba(0,0,0,0.15);"></div>
+    </div>`;
+}
+async function setupStudentSearch() {
+    const input = document.getElementById('pay-student-search');
+    const hidden = document.getElementById('pay-student');
+    const list = document.getElementById('pay-student-list');
+    if (!input || !hidden || !list) return;
+    let students = [];
+    try { students = (await dbGetAll('students')).filter(s => s.status === 'active'); } catch (e) { students = []; }
+    const render = (q) => {
+        const term = String(q || '').trim().toLowerCase();
+        list.innerHTML = '';
+        if (!term) { list.style.display = 'none'; return; }
+        const matches = students.filter(s =>
+            String(s.name || '').toLowerCase().includes(term) ||
+            String(s.id || '').toLowerCase().includes(term) ||
+            String(s.admissionNumber || '').toLowerCase().includes(term)
+        ).slice(0, 40);
+        if (!matches.length) { list.style.display = 'none'; return; }
+        matches.forEach(s => {
+            const div = document.createElement('div');
+            div.style.padding = '8px 10px';
+            div.style.cursor = 'pointer';
+            div.style.fontSize = '13px';
+            div.style.borderBottom = '1px solid var(--border)';
+            div.innerHTML = `<div style="font-weight:600;">${escapeHtml(s.name)}</div><div style="font-size:11px;color:var(--text-muted);">${escapeHtml(s.id)}${s.admissionNumber ? ' • ' + escapeHtml(s.admissionNumber) : ''}</div>`;
+            div.onmouseover = () => { div.style.background = 'var(--accent-light)'; };
+            div.onmouseout = () => { div.style.background = ''; };
+            div.onclick = () => {
+                input.value = s.name;
+                hidden.value = s.id;
+                list.style.display = 'none';
+                input.blur();
+                onStudentSelected(s.id);
+            };
+            list.appendChild(div);
+        });
+        list.style.display = 'block';
+    };
+    let timer;
+    input.oninput = () => { clearTimeout(timer); timer = setTimeout(() => render(input.value), 120); };
+    input.onfocus = () => { if (input.value.trim()) render(input.value); };
+    input.onblur = () => { setTimeout(() => { list.style.display = 'none'; }, 180); };
+    if (hidden.value) {
+        const s = students.find(x => String(x.id) === String(hidden.value));
+        if (s) input.value = s.name;
+    }
+}
+async function onStudentSelected(studentId) {
+    try {
+        const payments = await dbGetAll('payments');
+        const student = await dbGet('students', studentId);
+        const amountEl = document.getElementById('pay-amount');
+        if (student && amountEl) {
+            const paid = tuitionPaid(payments, studentId);
+            const balance = getCachedStudentFee(student) - paid;
+            amountEl.value = balance > 0 ? balance : 0;
+        }
+    } catch (e) {}
+}
 function showPaymentForm() {
     if (!requireFinanceRole()) return;
-    dbGetAll('students').then(students => {
-        const content = `<div class="form-group"><label>Student</label><select id="pay-student"><option value="">Select student...</option>${students.filter(s => s.status === 'active').map(s => `<option value="${s.id}">${s.name} (${s.id})</option>`).join('')}</select></div><div class="form-group"><label>Date</label><input type="date" id="pay-date" value="${new Date().toISOString().split('T')[0]}"></div><div class="form-row"><div class="form-group"><label>Amount *</label><input type="number" id="pay-amount" required></div><div class="form-group"><label>Method</label><select id="pay-method"><option value="cash">Cash</option><option value="bank">Bank Transfer</option><option value="mpesa">M-Pesa</option><option value="card">Card</option><option value="scholarship">Scholarship</option></select></div><div class="form-group"><label>Account</label><select id="pay-account"><option value="tuition">Tuition Fees</option><option value="graduation">Graduation Fee</option></select></div></div><div class="form-group"><label>Reference</label><input type="text" id="pay-ref"></div><div class="form-group"><label>Notes</label><textarea id="pay-notes"></textarea></div>`;
+    dbGetAll('students').then(async students => {
+        const content = `<div class="form-group">${studentSearchFieldHtml('','')}</div><div class="form-group"><label>Date</label><input type="date" id="pay-date" value="${new Date().toISOString().split('T')[0]}"></div><div class="form-row"><div class="form-group"><label>Amount *</label><input type="number" id="pay-amount" required></div><div class="form-group"><label>Method</label><select id="pay-method"><option value="cash">Cash</option><option value="bank">Bank Transfer</option><option value="mpesa">M-Pesa</option><option value="card">Card</option><option value="scholarship">Scholarship</option></select></div><div class="form-group"><label>Account</label><select id="pay-account"><option value="tuition">Tuition Fees</option><option value="graduation">Graduation Fee</option></select></div></div><div class="form-group"><label>Reference</label><input type="text" id="pay-ref"></div><div class="form-group"><label>Notes</label><textarea id="pay-notes"></textarea></div>`;
         showModal('Record Payment', content, `<button class="btn btn-primary" onclick="savePayment()">Record</button>`);
-        calculateStudentBalances();
+        await setupStudentSearch();
     });
-}
-async function calculateStudentBalances() {
-    const payments = await dbGetAll('payments');
-    const select = document.getElementById('pay-student');
-    for (const option of select.options) {
-        if (!option.value) continue;
-        const paid = tuitionPaid(payments, option.value);
-        const student = await dbGet('students', option.value);
-        if (student) option.textContent = `${student.name} (${student.id}) - Balance: ${formatCurrency(getCachedStudentFee(student) - paid)}`;
-    }
 }
 function showPaymentForStudent(studentId) {
     if (!requireFinanceRole()) return;
     dbGetAll('students').then(async students => {
-        const content = `<div class="form-group"><label>Student</label><select id="pay-student"><option value="">Select student...</option>${students.filter(s => s.status === 'active').map(s => `<option value="${s.id}">${s.name} (${s.id})</option>`).join('')}</select></div><div class="form-group"><label>Date</label><input type="date" id="pay-date" value="${new Date().toISOString().split('T')[0]}"></div><div class="form-row"><div class="form-group"><label>Amount *</label><input type="number" id="pay-amount" required></div><div class="form-group"><label>Method</label><select id="pay-method"><option value="cash">Cash</option><option value="bank">Bank Transfer</option><option value="mpesa">M-Pesa</option><option value="card">Card</option><option value="scholarship">Scholarship</option></select></div><div class="form-group"><label>Account</label><select id="pay-account"><option value="tuition">Tuition Fees</option><option value="graduation">Graduation Fee</option></select></div></div><div class="form-group"><label>Reference</label><input type="text" id="pay-ref"></div><div class="form-group"><label>Notes</label><textarea id="pay-notes"></textarea></div>`;
+        const student = await dbGet('students', studentId);
+        const prefillName = student ? student.name : '';
+        const content = `<div class="form-group">${studentSearchFieldHtml(studentId, prefillName)}</div><div class="form-group"><label>Date</label><input type="date" id="pay-date" value="${new Date().toISOString().split('T')[0]}"></div><div class="form-row"><div class="form-group"><label>Amount *</label><input type="number" id="pay-amount" required></div><div class="form-group"><label>Method</label><select id="pay-method"><option value="cash">Cash</option><option value="bank">Bank Transfer</option><option value="mpesa">M-Pesa</option><option value="card">Card</option><option value="scholarship">Scholarship</option></select></div><div class="form-group"><label>Account</label><select id="pay-account"><option value="tuition">Tuition Fees</option><option value="graduation">Graduation Fee</option></select></div></div><div class="form-group"><label>Reference</label><input type="text" id="pay-ref"></div><div class="form-group"><label>Notes</label><textarea id="pay-notes"></textarea></div>`;
         showModal('Record Payment', content, `<button class="btn btn-primary" onclick="savePayment()">Record</button>`);
+        await setupStudentSearch();
         const payments = await dbGetAll('payments');
         const paid = tuitionPaid(payments, studentId);
-        const student = await dbGet('students', studentId);
         const balance = getCachedStudentFee(student) - paid;
         document.getElementById('pay-amount').value = balance > 0 ? balance : 0;
-        document.getElementById('pay-student').value = studentId;
     });
 }
 async function savePayment() {
