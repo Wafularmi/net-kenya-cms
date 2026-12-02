@@ -27771,14 +27771,22 @@ function highlightSearchItem() {
 async function exportStudentsCSV() {
     const students = await dbGetAll('students');
     const payments = await dbGetAll('payments');
+    const waivers = await dbGetAll('waivers').catch(() => []);
     const centers = await getCenters();
-    let csv = 'Admission #,Name,Email,Phone,Program,Year,Study Center,Status,Fee Amount,Paid,Balance,Enroll Date\n';
+    const waivedByStudentId = {};
+    (waivers || []).forEach(w => {
+        if (!w) return;
+        waivedByStudentId[w.studentId] = (waivedByStudentId[w.studentId] || 0) + (Number(w.amount) || 0);
+    });
+    let csv = 'Admission #,Name,Email,Phone,Program,Year,Study Center,Status,Fee Amount,Paid,Waived,Balance,Enroll Date\n';
     students.forEach(s => {
         const paid = tuitionPaid(payments, s.id);
+        const waived = waivedByStudentId[s.id] || 0;
         const sFee = getCachedStudentFee(s);
-        const balance = sFee - paid;
+        // Match the on-screen balance: tuition paid + waivers reduce the fee.
+        const balance = sFee - paid - waived;
         const center = centers.find(c => c.id === s.studyCenterId);
-        csv += `"${s.admissionNumber || s.id}","${s.name}","${s.email || ''}","${s.phone || ''}","${s.program || ''}",${s.year || 1},"${center ? center.name : 'Main'}","${s.status}",${sFee},${paid},${balance},"${s.enrollDate}"\n`;
+        csv += `"${s.admissionNumber || s.id}","${s.name}","${s.email || ''}","${s.phone || ''}","${s.program || ''}",${s.year || 1},"${center ? center.name : 'Main'}","${s.status}",${sFee},${paid},${waived},${balance},"${s.enrollDate}"\n`;
     });
     const blob = new Blob([csv], { type: 'text/csv' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'students_' + new Date().toISOString().split('T')[0] + '.csv'; a.click();
