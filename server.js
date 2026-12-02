@@ -1617,18 +1617,30 @@ function isPrimaryAdminUsername(username) {
 }
 // Only the owner and the overall administrator may issue OFFICIAL / FINAL
 // documents. Coordinators and assistants may still issue their own letters.
-function isOwnerOrAdminUser(user) {
+// RULE OF THUMB: the owner is the overall authority. The owner always holds
+// every privilege the administrator holds, and more; an administrator is
+// subordinate to the owner. Every "is this an admin?" checkpoint must therefore
+// admit the owner too. Use this helper instead of comparing role strings.
+function hasAdminPrivileges(user) {
     if (!user) return false;
     const u = user.user || user;
     return u.role === 'admin' || u.role === 'owner' || u.isOwner === true || isOwnerUser(user);
 }
+// Kept as the historical name used by the document/delete gates.
+function isOwnerOrAdminUser(user) { return hasAdminPrivileges(user); }
 // Destructive operations (deleting lessons, students, courses, or any other
 // record) are reserved for the owner and the overall administrator. Staff roles
 // can still create and edit, but never remove data through the API.
-function canDeleteData(user) { return isOwnerOrAdminUser(user); }
+function canDeleteData(user) { return hasAdminPrivileges(user); }
 function asAuthorisedUser(u) {
     if (!u) return u;
-    if (u.role === 'owner') return Object.assign({}, u, { role: 'admin', isOwner: true });
+    // A stored role of 'owner' is the usual shape, but an account whose
+    // username is the configured owner must also carry the owner flag even if
+    // its record says 'admin'. This keeps the extra owner powers intact no
+    // matter how the record was created or promoted.
+    if (u.role === 'owner' || u.isOwner === true || isOwnerUser(u)) {
+        return Object.assign({}, u, { role: 'admin', isOwner: true });
+    }
     return u;
 }
 function mustChangePassword(user) {
@@ -2099,7 +2111,7 @@ function docGenFlagsRecord() {
 }
 function docTypeEnabledFor(user, type) {
     if (!user) return true;
-    if (user.role === 'admin') return true;
+    if (hasAdminPrivileges(user)) return true;
     const country = countryScopeOf(user);
     if (!country) return true;
     const flags = docGenFlagsRecord();
@@ -2223,7 +2235,7 @@ function pacingConfiguredCountries() {
 }
 function pacingRoleOf(user) {
     if (!user) return null;
-    if (user.role === 'admin') return 'admin';
+    if (hasAdminPrivileges(user)) return 'admin';
     if (user.role !== 'coordinator' || !user.user) return null;
     if (countryScopeOf(user)) return 'country';
     if (user.user.regionId) return 'region';
@@ -3567,7 +3579,7 @@ function canAccessStore(user, store, method) {
     // too (the Analytics screen that shows it is admin-only). loginStats is the
     // compact daily summary derived from it.
     if (store === 'sessions' || store === 'maintenanceBypassTokens' || store === 'loginEvents' || store === 'loginStats') {
-        return user && (user.role === 'admin' || user.isOwner || user.role === 'owner');
+        return hasAdminPrivileges(user);
     }
     // Allow unauthenticated reads for login screen / registration.
     // The ROWS that come back are filtered by the public allowlists above
@@ -3586,13 +3598,13 @@ function canAccessStore(user, store, method) {
     // store, checked before any role/country/assistant rule below can apply.
     // The one exception: the owner decides which tabs the admin may open, and
     // a tab that is switched off removes the write access behind it.
-    if (user.role === 'admin' && !user.isOwner && user.role !== 'owner') {
+    if (hasAdminPrivileges(user) && !isOwnerUser(user)) {
         if (method !== 'GET' && adminTabBlocked(store)) return false;
     }
-    if (user.role === 'admin' || user.isOwner || user.role === 'owner') return true;
+    if (hasAdminPrivileges(user)) return true;
     // Students store: only admin and assistant (if enabled) may create/update/delete
     if (store === 'students' && method !== 'GET') {
-        if (user.role === 'admin' || countryScopeOf(user)) return true;
+        if (hasAdminPrivileges(user) || countryScopeOf(user)) return true;
         if (user.role === 'assistant') {
             const access = settingValue('assistantAccess');
             if (!access || access['students'] !== false) return true;
@@ -3603,7 +3615,7 @@ function canAccessStore(user, store, method) {
     // Fee agreements + waivers: reads for staff, writes admin/finance/registrar/assistant(with Finance tab)
     if (store === 'feeAgreements' || store === 'waivers') {
         if (method === 'GET') return true;
-        if (user.role === 'admin' || user.role === 'finance' || user.role === 'registrar' || countryScopeOf(user)) return true;
+        if (hasAdminPrivileges(user) || user.role === 'finance' || user.role === 'registrar' || countryScopeOf(user)) return true;
         if (user.role === 'assistant') {
             const access = settingValue('assistantAccess');
             if (!access || access['finance'] !== false) return true;
@@ -3692,7 +3704,7 @@ function canAccessStore(user, store, method) {
 // students only see Virtual Hall meetings scoped to them.
 function meetingVisibleTo(user, mtg) {
     if (!user || !mtg) return false;
-    if (user.role === 'admin') return true;
+    if (hasAdminPrivileges(user)) return true;
     const aud = mtg.audience || {};
     const roles = Array.isArray(aud.roles) ? aud.roles : [];
     if (user.role === 'student') {
@@ -3976,7 +3988,7 @@ function filterStoreForUser(user, store, rows) {
     if (user && user.role === 'coordinator' && store === 'counters') {
         return rows.filter(r => r && isPaymentCounterKey(r.key));
     }
-    if (user && user.user && user.user.role !== 'admin' && !countryExemptStores.includes(store)) {
+    if (user && !hasAdminPrivileges(user) && !countryExemptStores.includes(store)) {
         // A country-scoped user filters on their own country. A region-scoped
         // coordinator has no country of their own, so their scope is the country
         // their region belongs to — otherwise "scoped per country" would leave
@@ -4465,7 +4477,10 @@ function sessionUserForToken(token) {
         s.expires = now + SESSION_TTL;
         if (now - _lastSessionSaveAt > 60000) saveSessions();
     }
-    return user;
+    // Every session-derived identity is authorised with admin privileges when
+    // it is the owner. The stored record keeps its own role for display, but
+    // no consumer of a session may ever see the owner as less than an admin.
+    return asAuthorisedUser(user);
 }
 
 function getSessionUser(req) {
@@ -6469,7 +6484,7 @@ async function runMaintenanceAICycle(opts) {
             if (tamper > 0) { riskScore += 30; _maiPushFinding(findings,'high','intrusion','File tamper/security events detected in audit history.',{count:tamper,samples}); recommendations.push('Security: investigate tamper/security audit events immediately and verify system integrity/backups.'); }
             else if (secEvents > 10) { riskScore += 12; _maiPushFinding(findings,'warn','intrusion','Elevated security-related audit activity detected.',{count:secEvents,samples}); recommendations.push('Security: review recent security/audit events for suspicious patterns.'); }
             const users = Array.isArray(db.users) ? db.users : [];
-            const admins = users.filter(u=>u && u.role==='admin');
+            const admins = users.filter(u => u && (u.role === 'admin' || u.role === 'owner' || u.isOwner === true));
             const defaultish = users.filter(u=>u && u.mustChangePassword===true);
             metrics.accounts = Object.assign(metrics.accounts||{}, { users: users.length, admins: admins.length, mustChangePassword: defaultish.length });
             if (admins.length > 5) { _maiPushFinding(findings,'info','security','High number of admin accounts.',{admins:admins.length}); recommendations.push('Security: review admin accounts and keep least privilege.'); }
@@ -6809,12 +6824,12 @@ function hasMaintenanceBypass(req) {
         return false;
     }
     const user = (db.users || []).find(u => u.username === entry.username);
-    return !!(user && user.role === 'admin' && (!user.status || user.status === 'active'));
+    return !!(user && hasAdminPrivileges(user) && (!user.status || user.status === 'active'));
 }
 
 function isAdminRequest(req) {
     const user = getRequestUser(req);
-    return !!(user && user.role === 'admin');
+    return hasAdminPrivileges(user);
 }
 
 function maintenanceBlocked(res) {
@@ -6986,7 +7001,7 @@ function handleAPI(req, res) {
         const su = getRequestUser(req);
         if (!su) return json(res, 401, { error: 'Not authenticated' });
         return json(res, 200, { authenticated: true, user: {
-            username: su.username, role: su.role, country: (su.user && su.user.country) || '',
+            username: su.username, role: su.role, isOwner: !!su.isOwner, country: (su.user && su.user.country) || '',
             accountType: (su.user && su.user.accountType) || 'student',
             alumniId: (su.user && su.user.alumniId) || '',
             studentId: (su.user && su.user.studentId) || ''
@@ -7089,7 +7104,7 @@ function handleAPI(req, res) {
         if (req.method === 'OPTIONS') return json(res, 200, { ok: true });
         try {
             const maiUser = getRequestUser(req);
-            if (!maiUser || (maiUser.role !== 'admin' && maiUser.role !== 'owner')) { try{console.log('[MAI] 403', maiUser&&maiUser.role, maiUser&&maiUser.username);}catch(e){} return json(res, 403, { error: 'Admin access required', _mai:'v2' }); }
+            if (!maiUser || !hasAdminPrivileges(maiUser)) { try{console.log('[MAI] 403', maiUser&&maiUser.role, maiUser&&maiUser.username);}catch(e){} return json(res, 403, { error: 'Admin access required', _mai:'v2' }); }
             if (req.method === 'GET' && parts[2] === 'reports') {
                 _maiEnsureStores();
                 const limit = Math.max(1, Math.min(50, parseInt(urlObj.searchParams.get('limit')||'20', 10) || 20));
@@ -7308,7 +7323,7 @@ function handleAPI(req, res) {
             const countries = countriesSetting ? (countriesSetting.value || countriesSetting) : [];
             const entry = (Array.isArray(countries) ? countries : []).find(c => c && c.name === name) || null;
             if (!entry) return json(res, 404, { error: 'Country not found' });
-            if (user.role !== 'admin' && !(user.role === 'coordinator' && countryScopeOf(user) === name)) {
+            if (!hasAdminPrivileges(user) && !(user.role === 'coordinator' && countryScopeOf(user) === name)) {
                 return json(res, 403, { error: 'You may only read your own country' });
             }
             return json(res, 200, { brandName: entry.brandName || name, initials: entry.initials || '', phone: entry.phone || '', postalAddress: entry.postalAddress || '', currencyCode: entry.currencyCode || '', currencySymbol: entry.currencySymbol || '', currencyDecimals: entry.currencyDecimals != null ? entry.currencyDecimals : 2 });
@@ -7317,7 +7332,7 @@ function handleAPI(req, res) {
             // Strict: coordinators may edit ONLY their own country's postal
             // identity. Admins may edit any. No other fields are ever accepted.
             if (!user) return json(res, 403, { error: 'Not authenticated' });
-            const isOwn = user.role === 'admin' || (user.role === 'coordinator' && countryScopeOf(user) === name);
+            const isOwn = hasAdminPrivileges(user) || (user.role === 'coordinator' && countryScopeOf(user) === name);
             if (!isOwn) return json(res, 403, { error: 'You may only update your own country' });
             let body = '';
             req.on('data', c => body += c);
@@ -7374,7 +7389,7 @@ function handleAPI(req, res) {
     // POST /api/countries — add a country (admin only)
     if (parts.length === 2 && parts[1] === 'countries' && req.method === 'POST') {
         const user = getRequestUser(req);
-        if (!user || user.role !== 'admin') return json(res, 403, { error: 'Admin only' });
+        if (!user || !hasAdminPrivileges(user)) return json(res, 403, { error: 'Admin only' });
         let body = '';
         req.on('data', c => body += c);
         req.on('end', () => {
@@ -7419,7 +7434,7 @@ function handleAPI(req, res) {
     // currency settings (currencyCode, currencySymbol, currencyDecimals).
     if (parts.length >= 3 && parts[1] === 'countries' && req.method === 'PUT') {
         const user = getRequestUser(req);
-        if (!user || user.role !== 'admin') return json(res, 403, { error: 'Admin only' });
+        if (!user || !hasAdminPrivileges(user)) return json(res, 403, { error: 'Admin only' });
         const name = decodeURIComponent(parts[2]);
         let body = '';
         req.on('data', c => body += c);
@@ -7458,7 +7473,7 @@ function handleAPI(req, res) {
     // other store it simply stamps `country` on the record so it resolves.
     if (parts.length === 2 && parts[1] === 'adopt' && req.method === 'POST') {
         const user = getRequestUser(req);
-        if (!user || user.role !== 'admin') return json(res, 403, { error: 'Admin only' });
+        if (!user || !hasAdminPrivileges(user)) return json(res, 403, { error: 'Admin only' });
         let body = '';
         req.on('data', c => body += c);
         req.on('end', () => {
@@ -7666,7 +7681,7 @@ function handleAPI(req, res) {
     // POST /api/admin/align-student — repair/link a student's records (admin/owner only)
     if (parts.length === 3 && parts[1] === 'admin' && parts[2] === 'align-student' && req.method === 'POST') {
         const authUser = getRequestUser(req);
-        if (!authUser || authUser.role !== 'admin') return json(res, 403, { error: 'Administrator access required' });
+        if (!authUser || !hasAdminPrivileges(authUser)) return json(res, 403, { error: 'Administrator access required' });
         let body = '';
         req.on('data', c => body += c);
         req.on('end', () => {
@@ -7772,7 +7787,7 @@ function handleAPI(req, res) {
     if (parts.length === 2 && parts[1] === 'backup') {
         if (req.method !== 'GET') return json(res, 405, { error: 'Method not allowed' });
         const authUser = getRequestUser(req);
-        if (!authUser || authUser.role !== 'admin') return json(res, 403, { error: 'Administrator access required' });
+        if (!authUser || !hasAdminPrivileges(authUser)) return json(res, 403, { error: 'Administrator access required' });
         // The runtime caches are not part of the data, so they stay out of the
         // download as well.
         const backup = JSON.stringify(persistableDB());
@@ -7790,7 +7805,7 @@ function handleAPI(req, res) {
     if (parts.length >= 2 && parts[1] === 'ai' && parts[2] === 'detect-fields' && req.method === 'POST') {
         if (isMaintenanceActive() && !isAdminRequest(req)) return maintenanceBlocked(res);
         const user = getRequestUser(req);
-        if (!user || user.role !== 'admin') return json(res, 403, { error: 'Admin only' });
+        if (!user || !hasAdminPrivileges(user)) return json(res, 403, { error: 'Admin only' });
 
         let body = '';
         req.on('data', c => body += c);
@@ -7871,7 +7886,7 @@ function handleAPI(req, res) {
     // POST /api/restore â€” upload full database JSON (replaces all data) (admin only)
     if (parts.length === 2 && parts[1] === 'restore' && req.method === 'POST') {
         const authUser = getRequestUser(req);
-        if (!authUser || authUser.role !== 'admin') return json(res, 403, { error: 'Administrator access required' });
+        if (!authUser || !hasAdminPrivileges(authUser)) return json(res, 403, { error: 'Administrator access required' });
         let body = '';
         req.on('data', c => body += c);
         req.on('end', () => {
@@ -8192,7 +8207,7 @@ ${verified ? `<a class="btn sec" href="/#verify">✓ Verify this document</a>` :
     // GET /api/backups â€” list available timestamped backups (admin only)
     if (parts.length === 2 && parts[1] === 'backups' && req.method === 'GET') {
         const authUser = getRequestUser(req);
-        if (!authUser || authUser.role !== 'admin') return json(res, 403, { error: 'Administrator access required' });
+        if (!authUser || !hasAdminPrivileges(authUser)) return json(res, 403, { error: 'Administrator access required' });
         try {
             ensureBackupDir();
             const files = fs.readdirSync(DB_BACKUP_DIR)
@@ -8218,7 +8233,7 @@ ${verified ? `<a class="btn sec" href="/#verify">✓ Verify this document</a>` :
     // POST /api/restore-from-backup â€” restore from a named timestamped backup (admin only)
     if (parts.length === 3 && parts[1] === 'restore-from-backup' && req.method === 'POST') {
         const authUser = getRequestUser(req);
-        if (!authUser || authUser.role !== 'admin') return json(res, 403, { error: 'Administrator access required' });
+        if (!authUser || !hasAdminPrivileges(authUser)) return json(res, 403, { error: 'Administrator access required' });
         let body = '';
         req.on('data', c => body += c);
         req.on('end', () => {
@@ -8317,7 +8332,9 @@ user = { username: candidate.phone, password: hashPassword(candidate.admissionNu
                 if (!user) { loginRateFail(req, input); auditLog('login-failed', 'user', { username: input }, 'anonymous'); recordLoginEvent(req, { username: input, outcome: 'failed', reason: 'no-account', deviceId }); return json(res, 401, { error: 'Invalid username or password' }); }
 
                 // The owner is authorised as an admin; the stored record keeps role 'owner'.
-                if (user.role === 'owner') user = Object.assign({}, user, { role: 'admin', isOwner: true });
+                // Recognise the owner by role, flag, or configured username, so a
+                // promoted/legacy record can never sign in with fewer rights.
+                user = asAuthorisedUser(user);
                 const storedUser = (db.users || []).find(u => u.username === user.username) || user;
 
                 let pwMatch = verifyPassword(password, user.password) || user.password === password;
@@ -8347,7 +8364,7 @@ user = { username: candidate.phone, password: hashPassword(candidate.admissionNu
                 if (user.status === 'pending') return json(res, 403, { error: 'Account pending approval. Please wait for admin confirmation.' });
 
                 // Maintenance mode: only admins can sign in
-                if (isMaintenanceActive() && user.role !== 'admin') {
+                if (isMaintenanceActive() && !hasAdminPrivileges(user)) {
                     return json(res, 503, { error: 'The system is currently under maintenance. Please check back later.' });
                 }
 
@@ -8365,7 +8382,7 @@ user = { username: candidate.phone, password: hashPassword(candidate.admissionNu
                 if (process.env.LOGIN_DEBUG) {
                     try { process.stderr.write('LOGIN_DUMP input=' + String(input).slice(0, 30) + ' country=' + JSON.stringify(country) + ' countryLen=' + String(country || '').length + ' names=' + JSON.stringify(countryNames) + ' role=' + (user.role || '?') + ' ip=' + (req.socket && req.socket.remoteAddress || '') + ' maint=' + isMaintenanceActive() + '\n'); } catch {}
                 }
-                        if (user.role !== 'admin') {
+                        if (!hasAdminPrivileges(user)) {
                             if (countryNames.length > 0) {
                                 if (!country || !countryNamesLower.includes(countryLower)) {
                                     // If still missing, try to default to first configured country for compatibility
@@ -8422,7 +8439,7 @@ user = { username: candidate.phone, password: hashPassword(candidate.admissionNu
                 user.lastLogin = new Date().toISOString();
                 storedUser.lastLogin = user.lastLogin;
                 // Main admin stays global — never set/overwrite country. Others get country from login.
-                if (user.role !== 'admin' && country) {
+                if (!hasAdminPrivileges(user) && country) {
                     if (!user.country) user.country = country;
                     if (user.country !== country) user.country = country;
                 }
@@ -8490,7 +8507,7 @@ user = { username: candidate.phone, password: hashPassword(candidate.admissionNu
         if (!fgUser) return json(res, 401, { error: 'Not authenticated' });
         const rec = (db.settings || []).find(s => s.key === 'feeGate');
         const cfg = rec ? (rec.value || rec) : { enabled: false };
-        if (fgUser.role === 'admin') return json(res, 200, { ok: true, config: cfg });
+        if (hasAdminPrivileges(fgUser)) return json(res, 200, { ok: true, config: cfg });
         if (fgUser.role === 'coordinator') {
             const rid = fgUser.user.regionId || '';
             const regions = (cfg && cfg.regions) || {};
@@ -8526,7 +8543,7 @@ user = { username: candidate.phone, password: hashPassword(candidate.admissionNu
                     scope: ['all', 'selected', 'except'].includes(r.scope) ? r.scope : 'all',
                     overrides: (r.overrides && typeof r.overrides === 'object') ? r.overrides : {}
                 });
-                if (fgUser.role === 'admin') {
+                if (hasAdminPrivileges(fgUser)) {
                     const next = { key: 'feeGate' };
                     if (data && typeof data === 'object' && ('enabled' in data || 'amount' in data || 'tabs' in data) && !data.regions && data.mode === undefined) {
                         Object.assign(next, cur, cleanRegion({ ...cur, ...data }), { key: 'feeGate' });
@@ -8623,7 +8640,7 @@ user = { username: candidate.phone, password: hashPassword(candidate.admissionNu
                 const clearing = !!data.clear || data.value === null || data.value === undefined || String(data.value).trim() === '';
 
                 if (scope === 'course') {
-                    if (role !== 'admin') return json(res, 403, { error: 'Only an administrator can change the course default' });
+                    if (!hasAdminPrivileges(lpUser)) return json(res, 403, { error: 'Only an administrator can change the course default' });
                     let pace = null;
                     if (!clearing) {
                         pace = dripEngine.dripNormalizePace(data.value, data.unit);
@@ -8759,7 +8776,7 @@ user = { username: candidate.phone, password: hashPassword(candidate.admissionNu
     }
     if (parts.length === 3 && parts[1] === 'owner' && parts[2] === 'login-rate' && req.method === 'GET') {
         const authUser = getRequestUser(req);
-        if (!authUser || (authUser.role !== 'admin' && !authUser.isOwner && !isOwnerUser(authUser))) return json(res, 403, { error: 'Admin access required' });
+        if (!authUser || !hasAdminPrivileges(authUser)) return json(res, 403, { error: 'Admin access required' });
         const now = Date.now();
         const ips = [];
         for (const [ip, rec] of loginAttempts.entries()) {
@@ -8776,7 +8793,7 @@ user = { username: candidate.phone, password: hashPassword(candidate.admissionNu
     }
     if (parts.length === 4 && parts[1] === 'owner' && parts[2] === 'login-rate' && parts[3] === 'reset' && req.method === 'POST') {
         const authUser = getRequestUser(req);
-        if (!authUser || (authUser.role !== 'admin' && !authUser.isOwner && !isOwnerUser(authUser))) return json(res, 403, { error: 'Admin access required' });
+        if (!authUser || !hasAdminPrivileges(authUser)) return json(res, 403, { error: 'Admin access required' });
         let body = '';
         req.on('data', c => body += c);
         req.on('end', () => {
@@ -8859,7 +8876,7 @@ user = { username: candidate.phone, password: hashPassword(candidate.admissionNu
                 const resetToAdmission = !!(parsed && parsed.resetToAdmission);
                 if (!username) return json(res, 400, { error: 'Enter the account username' });
                 if (!resetToAdmission && newPassword.length < 8) return json(res, 400, { error: 'New password must be at least 8 characters' });
-                const isAdmin = authUser.role === 'admin';
+                const isAdmin = hasAdminPrivileges(authUser);
                 const scope = countryScopeOf(authUser);
                 if (!isAdmin && !scope) return json(res, 403, { error: 'Only admins and country administrators may reset passwords' });
                 let target = (db.users || []).find(u => u.username === username || u.studentId === username || u.phone === username);
@@ -9220,7 +9237,7 @@ function decodeHtmlEntities(s) {
         req.on('end', async () => {
             try {
                 const u = getRequestUser(req);
-                if (!u || (u.role !== 'admin' && u.role !== 'owner')) {
+                if (!u || !hasAdminPrivileges(u)) {
                     return json(res, 403, { ok: false, error: 'Only an administrator can run the bulk translation.' });
                 }
                 let p = {};
@@ -9625,7 +9642,7 @@ function decodeHtmlEntities(s) {
     // POST /api/mpesa/settings (admin only)
     if (parts.length >= 3 && parts[1] === 'mpesa' && parts[2] === 'settings' && req.method === 'POST') {
         const authUser = getRequestUser(req);
-        if (!authUser || authUser.role !== 'admin') return json(res, 403, { error: 'Administrator access required' });
+        if (!authUser || !hasAdminPrivileges(authUser)) return json(res, 403, { error: 'Administrator access required' });
         let body = '';
         req.on('data', c => body += c);
         req.on('end', () => {
@@ -9648,7 +9665,7 @@ function decodeHtmlEntities(s) {
     // GET /api/mpesa/settings (admin only)
     if (parts.length >= 3 && parts[1] === 'mpesa' && parts[2] === 'settings' && req.method === 'GET') {
         const authUser = getRequestUser(req);
-        if (!authUser || authUser.role !== 'admin') return json(res, 403, { error: 'Administrator access required' });
+        if (!authUser || !hasAdminPrivileges(authUser)) return json(res, 403, { error: 'Administrator access required' });
         json(res, 200, mpesaSettingsPlain());
         return true;
     }
@@ -10870,7 +10887,7 @@ function decodeHtmlEntities(s) {
     // -----------------------------------------------------------
     if (parts.length >= 2 && parts[1] === 'security') {
         const secUser = getRequestUser(req);
-        if (!secUser || (secUser.role !== 'admin' && secUser.role !== 'assistant')) return json(res, 403, { error: 'Admin only' });
+        if (!secUser || (!hasAdminPrivileges(secUser) && secUser.role !== 'assistant')) return json(res, 403, { error: 'Admin only' });
         if (secUser.role === 'assistant' && parts[2] !== 'status') return json(res, 403, { error: 'Admin only' });
         if (parts.length === 2 || parts[2] === 'status') {
             const blocked = [];
@@ -10929,18 +10946,18 @@ function decodeHtmlEntities(s) {
                 if (!gateLookup) gateLookup = courseGateLookup();
                 rows = filterCourseLockedRows(user, name, rows, gateLookup);
             }
-            const previewB = (user && user.role === 'admin') ? (urlObj.searchParams.get('preview') || '') : '';
+            const previewB = (user && hasAdminPrivileges(user)) ? (urlObj.searchParams.get('preview') || '') : '';
             if (previewB) {
                 try { console.log('[preview] admin ' + user.username + ' viewing as ' + previewB + ' store=' + name); } catch {}
                 rows = filterStoreForUser({ role: 'coordinator', username: user.username, user: { role: 'coordinator', country: previewB } }, name, rows);
             }
-            if (name === 'settings' && (!user || user.role !== 'admin')) {
+            if (name === 'settings' && !hasAdminPrivileges(user)) {
                 rows = rows.filter(r => r && r.key !== 'smsSettings');
             }
             rows = backfillCertIdentifiers(name, rows);
             rows = externalizeStoreRecords(name, rows);
             if (name === 'settings') rows = rows.map(injectSettingsBlobs);
-            if (name === 'settings' && (!user || user.role !== 'admin')) {
+            if (name === 'settings' && !hasAdminPrivileges(user)) {
                 rows = rows.map(r => (r && r.key === 'mpesa') ? { key: 'mpesa', payButtonEnabled: !!((r.value || r).payButtonEnabled) } : r);
             }
             if (name === 'settings' && user && user.role === 'student') {
@@ -11125,7 +11142,7 @@ return json(res, 200, result);
             // The Audit screen needs its prune defaults even when the
             // assistant's Settings tab is switched off.
             (user.role === 'assistant' && key === 'audit' && assistantAccess && assistantAccess.audit !== false) ||
-            (user.role === 'admin' && !user.isOwner && user.role !== 'owner' && key === 'adminAccess')
+            (hasAdminPrivileges(user) && !isOwnerUser(user) && key === 'adminAccess')
         );
         const settingsReadExempt = req.method === 'GET' && store === 'settings' && (
             key === 'branding' || key === 'academic' || ownAccessRead ||
@@ -11238,14 +11255,14 @@ const LIVE_PUSH_STORES = new Set([
             // Overall-admin deep dive: ?preview=<country> re-scopes this read
             // exactly as that country's coordinator sees it. Admin only, read-only,
             // console-logged; it can only narrow, never widen.
-            const previewA = (user && user.role === 'admin') ? (urlObj.searchParams.get('preview') || '') : '';
+            const previewA = (user && hasAdminPrivileges(user)) ? (urlObj.searchParams.get('preview') || '') : '';
             if (previewA) {
                 try { console.log('[preview] admin ' + user.username + ' viewing as ' + previewA + ' store=' + store); } catch {}
                 results = filterStoreForUser({ role: 'coordinator', username: user.username, user: { role: 'coordinator', country: previewA } }, store, results);
             }
 
             // Non-admins must not read credential-bearing settings records
-            if (store === 'settings' && (!user || user.role !== 'admin')) {
+            if (store === 'settings' && !hasAdminPrivileges(user)) {
                 results = results.filter(r => r && r.key !== 'smsSettings');
             }
             // For a country-scoped viewer (or admin previewing a country), the
@@ -11266,7 +11283,7 @@ const LIVE_PUSH_STORES = new Set([
             results = backfillCertIdentifiers(store, results);
             results = externalizeStoreRecords(store, results);
             if (store === 'settings') results = results.map(injectSettingsBlobs);
-            if (store === 'settings' && (!user || user.role !== 'admin')) {
+            if (store === 'settings' && !hasAdminPrivileges(user)) {
                 results = results.map(r => (r && r.key === 'mpesa') ? { key: 'mpesa', payButtonEnabled: !!((r.value || r).payButtonEnabled) } : r);
             }
             if (store === 'settings' && user && user.role === 'student') {
@@ -11296,9 +11313,9 @@ const LIVE_PUSH_STORES = new Set([
             if (!user && store === 'settings' && !PUBLIC_SETTING_KEYS.has(key)) {
                 return json(res, 401, { error: 'Not authenticated' });
             }
-            const previewC = (user && user.role === 'admin') ? (urlObj.searchParams.get('preview') || '') : '';
+            const previewC = (user && hasAdminPrivileges(user)) ? (urlObj.searchParams.get('preview') || '') : '';
             if (previewC) { try { console.log('[preview] admin ' + user.username + ' viewing as ' + previewC + ' store=' + store); } catch {} }
-            if (item && ((user && user.role !== 'admin') || previewC)) {
+            if (item && (!hasAdminPrivileges(user) || previewC)) {
                 const effUser = previewC ? { role: 'coordinator', username: user.username, user: { role: 'coordinator', country: previewC } } : user;
                 const filtered = filterStoreForUser(effUser, store, [item]);
                 item = filtered.length ? filtered[0] : null;
@@ -11307,7 +11324,7 @@ const LIVE_PUSH_STORES = new Set([
             // even when the id was obtained from another screen.
             const _gateRead = courseGateReadDenied(user, store, item);
             if (_gateRead) return json(res, 403, { error: _gateRead, code: 'course_locked' });
-            if (item && store === 'settings' && key === 'smsSettings' && (!user || user.role !== 'admin')) {
+            if (item && store === 'settings' && key === 'smsSettings' && !hasAdminPrivileges(user)) {
                 item = null;
             }
             if (item) {
@@ -11321,7 +11338,7 @@ const LIVE_PUSH_STORES = new Set([
                 // Anonymous callers never receive the signature images, the
                 // college stamp or the tax PIN from the branding record.
                 if (!user && store === 'settings' && item) item = stripPrivateBranding(item);
-                if (item && store === 'settings' && key === 'mpesa' && (!user || user.role !== 'admin')) {
+                if (item && store === 'settings' && key === 'mpesa' && !hasAdminPrivileges(user)) {
                     item = { key: 'mpesa', payButtonEnabled: !!((item.value || item).payButtonEnabled) };
                 }
                 // Light branding: the login/header only needs identity, theme and
@@ -11396,13 +11413,13 @@ const parsed = JSON.parse(body);
                     // higher ceiling than ordinary text fields.
                     const bodyCap = (store === 'notes' || store === 'lessons') ? 400000 : 20000;
                     sanitizeBodyFields(toStore, bodyCap, preserveFields);
-                    if (store === 'settings' && value.key === 'maintenance' && (!user || user.role !== 'admin')) {
+                    if (store === 'settings' && value.key === 'maintenance' && !hasAdminPrivileges(user)) {
                         return json(res, 403, { error: 'Only administrators can change maintenance mode' });
                     }
                     if (store === 'settings' && value.key === 'sessionSecurity' && !isOwnerOrAdminUser(user)) {
                         return json(res, 403, { error: 'Only administrators can change session security' });
                     }
-                    if (store === 'settings' && value.key === 'assistantAccess' && (!user || user.role !== 'admin')) {
+                    if (store === 'settings' && value.key === 'assistantAccess' && !hasAdminPrivileges(user)) {
                         return json(res, 403, { error: 'Only administrators can change assistant access' });
                     }
                     if (store === 'settings' && value.key === 'adminAccess' && !isOwnerUser(user)) {
@@ -11734,13 +11751,13 @@ const isDocStore = store === 'certificates' || store === 'idCards' || store === 
                         return json(res, 403, { error: 'Generate ' + toStore.type + ' is disabled for your country by the administrator' });
                     }
                     const preserveFields = isDocStore ? ['content'] : (store === 'settings' ? brandingImageKeys(value) : null);
-                    if (store === 'settings' && value.key === 'maintenance' && (!user || user.role !== 'admin')) {
+                    if (store === 'settings' && value.key === 'maintenance' && !hasAdminPrivileges(user)) {
                         return json(res, 403, { error: 'Only administrators can change maintenance mode' });
                     }
 if (store === 'settings' && value.key === 'sessionSecurity' && !isOwnerOrAdminUser(user)) {
                         return json(res, 403, { error: 'Only administrators can change session security' });
                     }
-if (store === 'settings' && value.key === 'assistantAccess' && (!user || user.role !== 'admin')) {
+if (store === 'settings' && value.key === 'assistantAccess' && !hasAdminPrivileges(user)) {
                         return json(res, 403, { error: 'Only administrators can change assistant access' });
                     }
                     if (store === 'settings' && value.key === 'adminAccess' && !isOwnerUser(user)) {
@@ -12292,7 +12309,7 @@ wss.on('connection', (ws, req) => {
                 case 'pin':
                 case 'lock':
                 case 'delete':
-                    if (currentUser && (currentUser.role === 'admin' || currentUser.role === 'lecturer' || currentUser.role === 'registrar')) {
+                    if (currentUser && (hasAdminPrivileges(currentUser) || currentUser.role === 'lecturer' || currentUser.role === 'registrar')) {
                         broadcastDiscussionEvent(currentCourseId, msg.type, msg.messageId);
                     }
                     break;

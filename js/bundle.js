@@ -37,12 +37,29 @@ function getAuthHeaders() {
 function storedToken() {
     try { const u = JSON.parse(sessionStorage.getItem('currentUser') || '{}'); return u.session_token || ''; } catch { return ''; }
 }
+// RULE OF THUMB: the owner is the overall authority. The owner always holds
+// every administrator privilege and more; an administrator is subordinate to
+// the owner. Every client-side "is this an admin?" check must admit the owner.
+// Use this helper instead of comparing role strings.
+function isAdminPrivileged(u) {
+    if (!u) return false;
+    return u.role === 'admin' || u.role === 'owner' || u.isOwner === true;
+}
+// The stored owner record keeps role 'owner' for display, but the working
+// session is authorised as an admin carrying the owner flag — exactly what the
+// login response returns. Without this, a page reload that re-reads the users
+// store would silently downgrade the owner's interface to a lesser role.
+function normalizeClientUser(u) {
+    if (!u) return u;
+    if (u.role === 'owner' || u.isOwner === true) return Object.assign({}, u, { role: 'admin', isOwner: true });
+    return u;
+}
 async function verifySession() {
     try {
         const res = await fetch('/api/session', { headers: getAuthHeaders() });
         if (!res.ok) return null;
         const d = await res.json();
-        return (d && d.authenticated && d.user) ? d.user : null;
+        return (d && d.authenticated && d.user) ? normalizeClientUser(d.user) : null;
     } catch { return null; }
 }
 function handleDeadSession() {
@@ -787,6 +804,8 @@ function getRoleColor(role) {
 }
 const ADMIN_TABS = ['dashboard','students','courses','lessons','attendance','grades','exams','manuals','staff','coordinator-mgmt','coordinator-manual','fee-gate','lesson-pacing','finance','communication','messages','sms','chapel','graduation','hostel','library','inventory','alumni','certificates','events','whatsapp','audit','idcards','questions','quizzes','submissions','notes','portal','pending','tickets','progress','analytics','media','global-viewer','settings','verify','reprint','discussions','regions','coverage','compare','meetings','reports','music-classes'];
 function getRolePermissions(role, user) {
+    // The owner is the overall authority and always receives the full admin set.
+    if (role === 'owner' || (user && (user.isOwner === true || user.role === 'owner'))) role = 'admin';
     if (role === 'coordinator' && user && user.country && !user.regionId) {
         // Country admin: near-admin, but server denies settings, global admin stores, and audit logs.
         const tabs = ADMIN_TABS.filter(t => !['settings', 'compare', 'audit'].includes(t));
@@ -1118,7 +1137,7 @@ function lessonVideoSlots(lesson, lang) {
 function canManageStudents() {
     try {
         const u = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
-        if (u.role === 'admin') return true;
+        if (isAdminPrivileged(u)) return true;
         if (typeof isCountryAdminUI === 'function' && isCountryAdminUI()) return true;
         if (u.role === 'assistant') {
             if (typeof _assistantAccessCache !== 'undefined' && _assistantAccessCache && _assistantAccessCache['students'] === false) return false;
@@ -2947,12 +2966,15 @@ async function initAuth() {
     try {
         const session = sessionStorage.getItem('currentUser');
         if (session) {
-            const user = JSON.parse(session);
+            const user = normalizeClientUser(JSON.parse(session));
+            // Re-store the normalised identity so a reload can never downgrade
+            // the owner to a lesser role.
+            sessionStorage.setItem('currentUser', JSON.stringify(user));
             let dbUser = null;
-            try { dbUser = await dbGet('users', user.username); } catch {}
-            const effUser = (dbUser && dbUser.status !== 'locked') ? dbUser : user;
+            try { dbUser = normalizeClientUser(await dbGet('users', user.username)); } catch {}
+            const effUser = normalizeClientUser((dbUser && dbUser.status !== 'locked') ? dbUser : user);
             if (dbUser && effUser.status !== 'locked') {
-                sessionStorage.setItem('currentUser', JSON.stringify({ ...dbUser, session_token: user.session_token || dbUser.session_token || '', password: undefined }));
+                sessionStorage.setItem('currentUser', JSON.stringify(normalizeClientUser({ ...dbUser, session_token: user.session_token || dbUser.session_token || '', password: undefined })));
             }
             if (effUser) {
                 const key = 'terms_accepted_' + (effUser.username || effUser.id);
@@ -3411,12 +3433,12 @@ async function showApp(user) {
         _accessReady = initAssistantAccessCache().then(() => buildNavigation(user)).catch(() => {});
     } else if (user.role === 'coordinator') {
         _accessReady = initCoordinatorAccessCache().then(() => buildNavigation(user)).catch(() => {});
-    } else if (user.role === 'admin') {
+    } else if (isAdminPrivileged(user) && !(user.isOwner || user.role === 'owner')) {
         _accessReady = initAdminAccessCache().then(() => buildNavigation(user)).catch(() => {});
     }
     buildNavigation(user);
     const msgBtn = document.querySelector('[onclick*="showScreen.*messages"]') || document.querySelector('[onclick="showScreen(\'messages\')"]');
-    if (msgBtn) msgBtn.style.display = (user.role === 'admin' || user.role === 'coordinator') ? '' : 'none';
+    if (msgBtn) msgBtn.style.display = (isAdminPrivileged(user) || user.role === 'coordinator') ? '' : 'none';
     updateHeaderDate();
     setInterval(updateHeaderDate, 60000);
     if (user.role === 'student') {
@@ -3769,7 +3791,7 @@ async function logout(options) {
 }
 function buildNavigation(user) {
     let perms = getRolePermissions(user.role, user);
-    if ((!perms || perms.length === 0) && user && user.role === 'admin') {
+    if ((!perms || perms.length === 0) && isAdminPrivileged(user)) {
         perms = [...ADMIN_TABS];
     }
     const nav = document.getElementById('main-nav');
@@ -4798,7 +4820,7 @@ async function renderOnlineUsers() {
         const el = document.getElementById('dash-online');
         if (!el) return;
         const isCoordinator = u.role === 'coordinator';
-        const isAdmin = u.role === 'admin';
+        const isAdmin = isAdminPrivileged(u);
         let filteredUsers = data.users;
         let filteredCount = data.count;
         if (isCoordinator && u.regionId) {
@@ -4810,7 +4832,7 @@ async function renderOnlineUsers() {
         } else {
             const vscope = viewerScope();
             const viewCountry = vscope.country;
-            const scopedView = viewCountry && (vscope.isCoord || (vscope.role === 'admin' && vscope.previewing));
+            const scopedView = viewCountry && (vscope.isCoord || (isAdminPrivileged(vscope) && vscope.previewing));
             if (scopedView) {
                 const batch = await dbGetBatch(['students']);
                 const scopedNames = new Set(batch.students.filter(s => !s.country || s.country === viewCountry).map(s => s.name?.toLowerCase()));
@@ -5145,7 +5167,7 @@ if (store === 'settings') {
     // the server already enforces them, this keeps the screen honest too.
     try {
         const u = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
-        if (u.role === 'admin' && !u.isOwner) initAdminAccessCache().then(() => buildNavigation(u)).catch(() => {});
+        if (isAdminPrivileged(u) && !u.isOwner && u.role !== 'owner') initAdminAccessCache().then(() => buildNavigation(u)).catch(() => {});
         else if (u.role === 'assistant') initAssistantAccessCache().then(() => buildNavigation(u)).catch(() => {});
     } catch (e) {}
 }
@@ -5262,7 +5284,7 @@ async function renderDashboard() {
         const _dashVals = await Promise.all(_dashKeys.map(k => dbGetAll(k).catch(() => [])));
         const batch = _dashKeys.reduce((acc, k, i) => { acc[k] = _dashVals[i]; return acc; }, {});
         const students = await filterByRegion(batch.students, s => s.studyCenterId);
-        const isAdmin = currentUser.role === 'admin';
+        const isAdmin = isAdminPrivileged(currentUser);
         const isCtryAdmin = isCountryAdminUI();
         const regionalStudentIds = new Set(students.map(s => s.id));
         const payments = (isAdmin || isCtryAdmin) ? batch.payments : batch.payments.filter(p => regionalStudentIds.has(p.studentId));
@@ -5494,7 +5516,7 @@ document.getElementById('students-body').innerHTML = filtered.map(s => {
         const center = centers.find(c => c.id === s.studyCenterId);
         const statusClass = s.status === 'active' ? 'success' : s.status === 'inactive' ? 'secondary' : s.status === 'graduated' ? 'info' : s.status === 'suspended' ? 'warning' : 'danger';
         const phone = s.phone || '';
-        return `<tr><td><b>${s.admissionNumber || s.id}</b>${s.testAccount ? ' <span class="badge badge-warning" style="font-size:9px;">TEST</span>' : ''}</td><td><div><b>${s.name}</b></div><div style="font-size:11px;color:var(--text-muted);">${s.email || ''}</div></td><td>${center ? center.name : 'Main'}</td><td>${s.program || '--'}</td><td>Year ${s.year || 1}</td><td>${s.country ? `<span class="badge badge-info">${escapeHtml(s.country)}</span>` : `<span style="color:var(--text-muted);">—</span>${(typeof currentUser !== 'undefined' && currentUser && currentUser.role === 'admin') ? ` <button class="btn btn-outline btn-sm" onclick="adoptStudentModal('${s.id}')" title="Adopt into a country (regenerates admission number)">Adopt</button>` : ''}`}</td><td><span class="badge badge-${statusClass}">${s.status || 'active'}</span>${s.gradSponsored ? ' <span class="badge badge-success" title="Graduation fee sponsored">🎓S</span>' : ''}</td><td style="color:${balance > 0 ? 'var(--warning)' : 'var(--success)'};font-weight:600;">${formatCurrency(balance)}</td><td><button class="btn btn-outline btn-sm" onclick="viewStudent('${s.id}')">View</button> <button class="btn btn-outline btn-sm" onclick="editStudent('${s.id}')">Edit</button> <button class="btn btn-primary btn-sm" onclick="adminEnrollStudentInCourse('${s.id}')" title="Enroll in Course">📚</button> <button class="btn btn-warning btn-sm" onclick="adminRegisterStudentForExam('${s.id}')" title="Register for Exam">📝</button> <button class="btn btn-info btn-sm" onclick="adminEnrollStudentInQuiz('${s.id}')" title="Join Quiz">📋</button> <button class="btn btn-secondary btn-sm" onclick="adminChangeStudentProgram('${s.id}')" title="Change Program">🎓</button> ${phone ? `<div class="wa-dropdown" style="display:inline-block;position:relative;"><button class="btn btn-success btn-sm" onclick="toggleWADropdown(event, '${s.id}')">📱</button><div id="wa-drop-${s.id}" class="wa-drop-menu" style="display:none;position:absolute;right:0;top:100%;background:var(--bg-card);border:1px solid var(--border);border-radius:6px;padding:4px;min-width:180px;z-index:50;box-shadow:var(--shadow-lg);"><div class="wa-drop-item" onclick="quickWhatsAppStudent('${s.id}')">💬 Custom Message</div><div class="wa-drop-item" onclick="quickWhatsAppStudent('${s.id}','tpl-fee')">💰 Fee Reminder</div><div class="wa-drop-item" onclick="quickWhatsAppStudent('${s.id}','tpl-attendance')">⚠️ Attendance Alert</div><div class="wa-drop-item" onclick="quickWhatsAppStudent('${s.id}','tpl-welcome')">👋 Welcome</div></div></div>` : ''} <button class="btn btn-danger btn-sm" onclick="deleteStudent('${s.id}')" title="Delete">🗑</button></td></tr>`;
+        return `<tr><td><b>${s.admissionNumber || s.id}</b>${s.testAccount ? ' <span class="badge badge-warning" style="font-size:9px;">TEST</span>' : ''}</td><td><div><b>${s.name}</b></div><div style="font-size:11px;color:var(--text-muted);">${s.email || ''}</div></td><td>${center ? center.name : 'Main'}</td><td>${s.program || '--'}</td><td>Year ${s.year || 1}</td><td>${s.country ? `<span class="badge badge-info">${escapeHtml(s.country)}</span>` : `<span style="color:var(--text-muted);">—</span>${(typeof currentUser !== 'undefined' && currentUser && isAdminPrivileged(currentUser)) ? ` <button class="btn btn-outline btn-sm" onclick="adoptStudentModal('${s.id}')" title="Adopt into a country (regenerates admission number)">Adopt</button>` : ''}`}</td><td><span class="badge badge-${statusClass}">${s.status || 'active'}</span>${s.gradSponsored ? ' <span class="badge badge-success" title="Graduation fee sponsored">🎓S</span>' : ''}</td><td style="color:${balance > 0 ? 'var(--warning)' : 'var(--success)'};font-weight:600;">${formatCurrency(balance)}</td><td><button class="btn btn-outline btn-sm" onclick="viewStudent('${s.id}')">View</button> <button class="btn btn-outline btn-sm" onclick="editStudent('${s.id}')">Edit</button> <button class="btn btn-primary btn-sm" onclick="adminEnrollStudentInCourse('${s.id}')" title="Enroll in Course">📚</button> <button class="btn btn-warning btn-sm" onclick="adminRegisterStudentForExam('${s.id}')" title="Register for Exam">📝</button> <button class="btn btn-info btn-sm" onclick="adminEnrollStudentInQuiz('${s.id}')" title="Join Quiz">📋</button> <button class="btn btn-secondary btn-sm" onclick="adminChangeStudentProgram('${s.id}')" title="Change Program">🎓</button> ${phone ? `<div class="wa-dropdown" style="display:inline-block;position:relative;"><button class="btn btn-success btn-sm" onclick="toggleWADropdown(event, '${s.id}')">📱</button><div id="wa-drop-${s.id}" class="wa-drop-menu" style="display:none;position:absolute;right:0;top:100%;background:var(--bg-card);border:1px solid var(--border);border-radius:6px;padding:4px;min-width:180px;z-index:50;box-shadow:var(--shadow-lg);"><div class="wa-drop-item" onclick="quickWhatsAppStudent('${s.id}')">💬 Custom Message</div><div class="wa-drop-item" onclick="quickWhatsAppStudent('${s.id}','tpl-fee')">💰 Fee Reminder</div><div class="wa-drop-item" onclick="quickWhatsAppStudent('${s.id}','tpl-attendance')">⚠️ Attendance Alert</div><div class="wa-drop-item" onclick="quickWhatsAppStudent('${s.id}','tpl-welcome')">👋 Welcome</div></div></div>` : ''} <button class="btn btn-danger btn-sm" onclick="deleteStudent('${s.id}')" title="Delete">🗑</button></td></tr>`;
     }).join('') || '<tr><td colspan="9" style="text-align:center;padding:40px;color:var(--text-muted);">No students found. Click "+ Add Student" to enroll.</td></tr>';
     try {
         if (typeof canManageStudents === 'function' && !canManageStudents()) {
@@ -5568,7 +5590,7 @@ async function confirmAdoptStudent() {
 }
 function showAlignStudentRepair(presetAdmission) {
     const currentUser = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
-    if (currentUser.role !== 'admin') return showToast('Administrator/Owner access required.', { type: 'danger' });
+    if (!isAdminPrivileged(currentUser)) return showToast('Administrator/Owner access required.', { type: 'danger' });
     const content = `
         <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">Admin/Owner repair: aligns a student’s login link, enrollments, grades and submissions to one canonical student record (fixes cases where exams/transcripts don’t appear due to ID mismatch).</div>
         <div class="form-group"><label>Admission Number *</label><input type="text" id="align-admission" value="${escapeHtml(presetAdmission || '')}" placeholder="e.g. NF/MNSC/6-26/402"></div>
@@ -6301,7 +6323,7 @@ async function renderStaff() {
         _user: u
     }));
     const _vs = viewerScope();
-    const visibleCoords = (_vs.country && (_vs.isCoord || (_vs.role === 'admin' && _vs.previewing)))
+    const visibleCoords = (_vs.country && (_vs.isCoord || (isAdminPrivileged(_vs) && _vs.previewing)))
         ? coordinators.filter(c => { const cc = (c._user && c._user.country) || ''; return !cc || cc === _vs.country; })
         : coordinators;
     const allStaff = [...staff, ...visibleCoords];
@@ -17579,7 +17601,7 @@ async function runCloudBroadcast(targets, template, message, schoolName, label) 
 }
 async function loadCommunicationPage() {
     const u = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
-    if (u.role !== 'admin') return showToast('Admin only.', { type: 'danger' });
+    if (!isAdminPrivileged(u)) return showToast('Admin only.', { type: 'danger' });
     const [students, centers, programs, templates, exams, courses] = await Promise.all([
         dbGetAll('students'),
         getCenters(),
@@ -17983,7 +18005,7 @@ async function clearAllAudit() {
 async function checkAuditStale() {
     try {
         const u = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
-        if (u.role !== 'admin' && u.role !== 'assistant') return;
+        if (!isAdminPrivileged(u) && u.role !== 'assistant') return;
         const settings = await dbGet('settings', 'audit') || {};
         const maxEntries = settings.maxEntries || 10000;
         const audit = await dbGetAll('audit');
@@ -22027,7 +22049,7 @@ let _cleanupCandidates = [];
 async function refreshCleanupStatus() {
     try {
         const user = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
-        if (user.role !== 'admin' && user.role !== 'assistant') return;
+        if (!isAdminPrivileged(user) && user.role !== 'assistant') return;
         const res = await fetch('/api/security/status', { headers: getAuthHeaders() });
         if (!res.ok) return;
         const st = await res.json();
@@ -22807,7 +22829,7 @@ async function renderNotes() {
 
 async function translateAllNotes() {
     const currentUser = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
-    if (currentUser.role !== 'admin' && currentUser.role !== 'owner') {
+    if (!isAdminPrivileged(currentUser)) {
         return showToast('Only an administrator can run the bulk translation.', { type: 'warning' });
     }
     if (!confirm('Translate every note that has no Kiswahili copy yet? This runs in the background and may take a few minutes. Existing Kiswahili copies are kept.')) return;
@@ -24901,7 +24923,7 @@ async function clearLoginEvents() {
 }
 async function renderGlobalViewer() {
     const currentUser = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
-    if (currentUser.role !== 'admin') { const el = document.getElementById('global-viewer-content'); if (el) el.innerHTML = '<p style="color:var(--danger);text-align:center;padding:40px;">Global Viewer is available to the overall admin only.</p>'; return; }
+    if (!isAdminPrivileged(currentUser)) { const el = document.getElementById('global-viewer-content'); if (el) el.innerHTML = '<p style="color:var(--danger);text-align:center;padding:40px;">Global Viewer is available to the overall admin only.</p>'; return; }
     const el = document.getElementById('global-viewer-content');
     if (!el) return;
     el.innerHTML = `<p style="color:var(--text-muted);text-align:center;padding:40px;">Loading transparency data...</p>`;
@@ -25923,7 +25945,7 @@ async function saveDocGenFlags() {
 function docGenEnabledFor(type) {
     if (_docGenFlagsCache === null) return true;
     const sc = (typeof viewerScope === 'function') ? viewerScope() : null;
-    if (sc && sc.role === 'admin') return true;
+    if (isAdminPrivileged(sc)) return true;
     const country = (sc && sc.country) ? sc.country : '';
     if (!country) return true;
     const perCountry = _docGenFlagsCache[type];
@@ -26189,7 +26211,7 @@ async function loadAssistantAccess() {
     _assistantAccessCache = s || {};
     const card = document.getElementById('assistant-access-card');
     const currentUser = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
-    if (card) card.style.display = (currentUser.role === 'admin') ? '' : 'none';
+    if (card) card.style.display = isAdminPrivileged(currentUser) ? '' : 'none';
     renderAssistantAccessToggles();
     if (s) {
         ASSISTANT_TABS.forEach(tab => {
@@ -29311,7 +29333,7 @@ async function renderRegions() {
     let countryNames = [];
     try { countryNames = (await fetchCountries()).map(c => c && c.name).filter(Boolean); } catch {}
     const scope = viewerScope();
-    const visibleRegions = (scope.country && (scope.isCoord || (scope.role === 'admin' && scope.previewing)))
+    const visibleRegions = (scope.country && (scope.isCoord || (isAdminPrivileged(scope) && scope.previewing)))
         ? regions.filter(r => !r.country || r.country === scope.country)
         : regions;
     const groups = {};
@@ -29770,7 +29792,7 @@ async function renderCompare() {
     if (!box) return;
     box.innerHTML = '<div style="color:var(--text-muted);text-align:center;padding:20px;">Loading country comparison…</div>';
     let isNetAdminInCompare = false;
-    try { const _cu = JSON.parse(sessionStorage.getItem('currentUser') || '{}'); isNetAdminInCompare = _cu.role === 'admin'; } catch {}
+    try { const _cu = JSON.parse(sessionStorage.getItem('currentUser') || '{}'); isNetAdminInCompare = isAdminPrivileged(_cu); } catch {}
     let countries = [];
     try { countries = await fetchCountries(); } catch {}
     let d = {};
@@ -30239,7 +30261,7 @@ async function fetchJitsiToken(room, lobby, meetingId) {
 const MEETING_STAFF_ROLES = ['admin', 'assistant', 'registrar', 'finance', 'lecturer', 'coordinator'];
 function meetingVisibleToClient(user, mtg, myRegion, myCenter) {
     if (!user || !mtg) return false;
-    if (user.role === 'admin') return true;
+    if (isAdminPrivileged(user)) return true;
     const aud = mtg.audience || {};
     const roles = Array.isArray(aud.roles) ? aud.roles : [];
     if (user.role === 'student') {
@@ -30260,7 +30282,7 @@ function meetingVisibleToClient(user, mtg, myRegion, myCenter) {
 }
 function meetingIsModerator(user, mtg) {
     if (!user || !mtg) return false;
-    if (user.role === 'admin') return true;
+    if (isAdminPrivileged(user)) return true;
     const mods = Array.isArray(mtg.moderatorRoles) ? mtg.moderatorRoles : [];
     return mods.indexOf(user.role) !== -1;
 }
@@ -30318,7 +30340,7 @@ async function renderMeetings() {
                         ${live ? `<button class="btn btn-success btn-sm" onclick="joinMeeting('${m.id}')">🚀 Join Now</button>` : (mod ? `<button class="btn btn-primary btn-sm" onclick="setMeetingLive('${m.id}', true)">▶ Start</button>` : `<span style="font-size:11px;color:var(--text-muted);">Waiting for host…</span>`)}
                         ${mod && live ? `<button class="btn btn-outline btn-sm" onclick="setMeetingLive('${m.id}', false)">⏹ End</button>` : ''}
                         ${canCreate ? `<button class="btn btn-outline btn-sm" onclick="showMeetingForm('${m.id}')">✏️</button>` : ''}
-                        ${user.role === 'admin' ? `<button class="btn btn-danger btn-sm" onclick="deleteMeeting('${m.id}')">Del</button>` : ''}
+                        ${isAdminPrivileged(user) ? `<button class="btn btn-danger btn-sm" onclick="deleteMeeting('${m.id}')">Del</button>` : ''}
                     </div>
                 </div>
             </div>`;
@@ -30762,8 +30784,8 @@ let _maintSSE = null;
 function handleMaintenancePush(active) {
     try {
         const onMaintPage = /maintenance\.html/.test(location.pathname);
-        const role = (JSON.parse(sessionStorage.getItem('currentUser') || '{}').role) || '';
-        if (active && !onMaintPage && role !== 'admin') {
+        const maintUser = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
+        if (active && !onMaintPage && !isAdminPrivileged(maintUser)) {
             try {
                 const currentScreen = sessionStorage.getItem('lastScreen') || 'dashboard';
                 try {
