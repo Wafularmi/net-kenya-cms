@@ -54,6 +54,124 @@ function normalizeClientUser(u) {
     if (u.role === 'owner' || u.isOwner === true) return Object.assign({}, u, { role: 'admin', isOwner: true });
     return u;
 }
+// ---- Searchable student dropdowns -------------------------------------------
+// Every dropdown that picks a student record is upgraded to a searchable
+// combobox. The native <select> stays in the DOM as the source of truth, so
+// every existing `getElementById('...').value` read and inline `onchange`
+// handler keeps working unchanged. Nothing here creates a new student.
+const STUDENT_SELECT_IDS = new Set([
+    'alumni-student', 'assign-student', 'borrow-student', 'cert-student',
+    'completion-pdf-student', 'diploma-pdf-student', 'exam-reg-student',
+    'final-transcript-student', 'inst-student', 'note-student', 'qs-student',
+    'reg-student-add', 'stmt-student', 'ticket-student', 'transcript-student',
+    'user-student-id'
+]);
+function isStudentSelect(sel) {
+    if (!sel || sel.tagName !== 'SELECT') return false;
+    if (sel.dataset.searchableStudent === '1') return true;
+    if (sel.dataset.studentSelect === '1') return true;
+    if (STUDENT_SELECT_IDS.has(sel.id)) return true;
+    // Any explicitly marked or student-named select with a student placeholder.
+    if (/student/i.test(sel.id)) {
+        const first = sel.options && sel.options[0] ? sel.options[0].textContent || '' : '';
+        if (/select student|student record|student\.\.\./i.test(first)) return true;
+    }
+    return false;
+}
+function syncStudentCombo(sel) {
+    const c = sel && sel._studentCombo;
+    if (!c) return;
+    c.opts = Array.prototype.map.call(sel.options, o => ({ value: o.value, text: o.textContent || '' }));
+    const selected = c.opts.find(o => String(o.value) === String(sel.value));
+    c.input.value = selected ? selected.text : '';
+    c.input.title = selected ? selected.text : 'Search student…';
+}
+function renderStudentComboList(sel, term) {
+    const c = sel && sel._studentCombo;
+    if (!c) return;
+    const q = String(term || '').trim().toLowerCase();
+    const matches = (c.opts || []).filter(o =>
+        !q || String(o.text).toLowerCase().includes(q) || String(o.value).toLowerCase().includes(q)
+    ).slice(0, 60);
+    c.list.innerHTML = '';
+    if (!matches.length) { c.list.style.display = 'none'; return; }
+    matches.forEach(o => {
+        const div = document.createElement('div');
+        div.textContent = o.text || '(no name)';
+        div.setAttribute('role', 'option');
+        div.style.cssText = 'padding:7px 10px;font-size:13px;cursor:pointer;border-bottom:1px solid var(--border);color:var(--text);font-weight:600;';
+        div.onmouseover = () => { div.style.background = 'rgba(59,130,246,0.14)'; div.style.color = 'var(--primary-light,#3b82f6)'; };
+        div.onmouseout = () => { div.style.background = ''; div.style.color = 'var(--text)'; };
+        div.onclick = () => {
+            sel.value = o.value;
+            syncStudentCombo(sel);
+            c.list.style.display = 'none';
+            c.input.blur();
+            try { sel.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {}
+        };
+        c.list.appendChild(div);
+    });
+    c.list.style.display = 'block';
+}
+function upgradeStudentSelect(sel) {
+    if (!isStudentSelect(sel)) return;
+    if (sel.dataset.searchableStudent === '1') { syncStudentCombo(sel); return; }
+    sel.dataset.searchableStudent = '1';
+    const wrap = document.createElement('div');
+    wrap.className = 'nf-student-combo';
+    wrap.style.cssText = 'position:relative;width:100%;';
+    if (sel.parentNode) sel.parentNode.insertBefore(wrap, sel);
+    wrap.appendChild(sel);
+    sel.style.display = 'none';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.autocomplete = 'off';
+    input.setAttribute('role', 'combobox');
+    input.setAttribute('aria-expanded', 'false');
+    input.placeholder = 'Search student by name or ID…';
+    input.style.cssText = 'width:100%;box-sizing:border-box;padding:6px 8px;font-size:13px;color:var(--text);background:var(--bg-input);border:1px solid var(--border);border-radius:6px;';
+    const list = document.createElement('div');
+    list.id = sel.id + '-combo-list';
+    list.setAttribute('role', 'listbox');
+    list.style.cssText = 'position:absolute;top:100%;left:0;right:0;max-height:260px;overflow-y:auto;border:1px solid var(--border);border-top:none;border-radius:0 0 6px 6px;background:var(--bg-card);color:var(--text);z-index:1000;display:none;box-shadow:0 4px 12px rgba(0,0,0,0.15);';
+    wrap.appendChild(input);
+    wrap.appendChild(list);
+    sel._studentCombo = { wrap, input, list, opts: [] };
+    syncStudentCombo(sel);
+    input.addEventListener('input', () => renderStudentComboList(sel, input.value));
+    input.addEventListener('focus', () => renderStudentComboList(sel, input.value));
+    input.addEventListener('blur', () => { setTimeout(() => { list.style.display = 'none'; input.setAttribute('aria-expanded', 'false'); syncStudentCombo(sel); }, 180); });
+    input.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') { list.style.display = 'none'; input.setAttribute('aria-expanded', 'false'); }
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            const first = list.querySelector('div');
+            if (first) first.click();
+        }
+    });
+    // Programmatic `.value = …` changes must update the visible field too.
+    try {
+        const proto = Object.getPrototypeOf(sel);
+        const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (desc && desc.get && desc.set && !Object.prototype.hasOwnProperty.call(sel, 'value')) {
+            Object.defineProperty(sel, 'value', {
+                configurable: true, enumerable: false,
+                get() { return desc.get.call(this); },
+                set(v) { desc.set.call(this, v); syncStudentCombo(this); }
+            });
+        }
+    } catch (e) {}
+    sel.addEventListener('change', () => syncStudentCombo(sel));
+}
+function upgradeStudentSelects(root) {
+    try {
+        const scope = root || document;
+        const nodes = [];
+        if (scope.matches && scope.matches('select')) nodes.push(scope);
+        if (scope.querySelectorAll) Array.prototype.forEach.call(scope.querySelectorAll('select'), s => nodes.push(s));
+        nodes.forEach(upgradeStudentSelect);
+    } catch (e) {}
+}
 async function verifySession() {
     try {
         const res = await fetch('/api/session', { headers: getAuthHeaders() });
@@ -364,6 +482,8 @@ function showModal(title, content, actions = null, options = null) {
     `;
     overlay.style.display = 'flex';
     overlay.classList.add('active');
+    // Searchable student dropdowns (native <select> remains the source of truth).
+    upgradeStudentSelects(modal);
     try {
         if (title && String(title).toLowerCase().includes('transcript') && !title.toLowerCase().includes('final')) {
             const inject = () => {
@@ -4561,6 +4681,9 @@ function showScreen(id, options) {
         setTimeout(() => restoreScreenTab(id), 0);
         setTimeout(() => restoreScreenTab(id), 300);
     }
+    // Make every student dropdown on the newly-shown screen searchable.
+    // The native <select> stays the source of truth; only the UI is upgraded.
+    try { upgradeStudentSelects(document); } catch (e) {}
 }
 function initTabs() {
     document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -14864,6 +14987,7 @@ function renderDiplomaGenDropdown() {
         .filter(s => !usedMap.has(s.id) || restored.has(s.id))
         .map(s => `<option value="${s.id}">${escapeHtml(s.name)} (${escapeHtml(s.admissionNumber || s.id)})${restored.has(s.id) && usedMap.has(s.id) ? ' — reprint' : ''}</option>`);
     sel.innerHTML = '<option value="">Select student...</option>' + opts.join('');
+    upgradeStudentSelect(sel);
     const listEl = document.getElementById('diploma-restored-list');
     if (listEl) {
         const items = _diplomaGenUsed.filter(u => restored.has(u.id));
@@ -15524,6 +15648,7 @@ async function loadAlumniStudentPicker() {
     const bulkBox = document.getElementById('alumni-bulk-list');
     if (!sel) return;
     sel.innerHTML = '<option value="">Select student...</option>' + students.map(s => `<option value="${s.id}">${escapeHtml(s.name)}${s.program ? ' — ' + escapeHtml(s.program) : ''}</option>`).join('');
+    upgradeStudentSelect(sel);
     if (bulkBox) {
         bulkBox.innerHTML = students.map(s => `<label style="display:flex;align-items:center;gap:8px;padding:5px 2px;cursor:pointer;font-weight:normal;"><input type="checkbox" class="alumni-bulk-cb" value="${s.id}" style="width:auto;flex:none;"><span>${escapeHtml(s.name)}${s.program ? ' — ' + escapeHtml(s.program) : ''}</span></label>`).join('') || '<div style="color:var(--muted);padding:8px;">No students available.</div>';
     }
@@ -15556,6 +15681,7 @@ async function loadAlumniStudentPool() {
     const bulkList = document.getElementById('alumni-bulk-list');
     if (sel) {
         sel.innerHTML = '<option value="">Select student...</option>' + students.map(s => `<option value="${s.id}">${escapeHtml(s.name)}${s.program ? ' — ' + escapeHtml(s.program) : ''}</option>`).join('');
+        upgradeStudentSelect(sel);
     }
     if (bulkList) {
         bulkList.innerHTML = students.map(s => `<label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:normal;"><input type="checkbox" class="alumni-bulk-cb" value="${s.id}" style="width:auto;flex:none;"> <span>${escapeHtml(s.name)}${s.program ? ' — ' + escapeHtml(s.program) : ''}</span></label>`).join('') || '<div style="color:var(--text-muted);padding:8px;">No candidate students found.</div>';
@@ -28093,6 +28219,7 @@ async function populateStatementStudents() {
     const students = await dbGetAll('students');
     const sel = document.getElementById('stmt-student');
     sel.innerHTML = '<option value="">Select student...</option>' + students.map(s => `<option value="${s.id}">${escapeHtml(s.name)} ${s.admissionNumber ? '(' + escapeHtml(s.admissionNumber) + ')' : ''}${s.status && s.status !== 'active' ? ' — ' + escapeHtml(s.status) : ''}</option>`).join('');
+    upgradeStudentSelect(sel);
 }
 function generateStatement() {
     const type = document.getElementById('stmt-type').value;

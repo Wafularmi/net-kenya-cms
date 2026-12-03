@@ -1357,6 +1357,7 @@ function renderCompletionGenDropdown() {
         .filter(s => !usedMap.has(s.id) || restored.has(s.id))
         .map(s => `<option value="${s.id}">${escapeHtml(s.name)} (${escapeHtml(s.admissionNumber || s.id)})${restored.has(s.id) && usedMap.has(s.id) ? ' — reprint' : ''}</option>`);
     sel.innerHTML = '<option value="">Select student...</option>' + opts.join('');
+    upgradeStudentSelect(sel);
     const listEl = document.getElementById('completion-restored-list');
     if (listEl) {
         const items = _completionGenUsed.filter(u => restored.has(u.id));
