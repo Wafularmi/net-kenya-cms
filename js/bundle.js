@@ -28286,69 +28286,119 @@ async function generateStatementHeader(title, refNo, fromDate, toDate, subtitle)
 function generateRefNumber(prefix) {
     return prefix + '-' + new Date().getFullYear() + String(new Date().getMonth() + 1).padStart(2, '0') + '-' + String(Math.floor(Math.random() * 9000) + 1000);
 }
+async function buildFeeStatementHtml(studentId, fromDate, toDate) {
+    const student = await dbGet('students', studentId);
+    if (!student) throw new Error('Student not found');
+    const allPayments = await dbGetAll('payments');
+    const payments = allPayments.filter(p => p.studentId === studentId && isTuitionPayment(p) && p.date >= fromDate && p.date <= toDate).sort((a, b) => a.date.localeCompare(b.date));
+    const studentFee = getCachedStudentFee(student);
+    const totalPaid = payments.reduce((s, p) => s + p.amount, 0);
+    const balance = studentFee - totalPaid;
+    const pctPaid = studentFee > 0 ? Math.round((totalPaid / studentFee) * 100) : 0;
+    const refNo = generateRefNumber('FEE');
+    const branding = await dbGet('settings', 'branding');
+    const schoolName = branding ? branding.schoolName : 'College Management System';
+    let html = `<div id="statement-print-area" style="background:#fff;padding:20px;max-width:210mm;margin:0 auto;font-family:'Segoe UI',Arial,sans-serif;font-size:11px;color:#1a1a2e;">`;
+    html += await generateStatementHeader('STUDENT FEE STATEMENT', refNo, fromDate, toDate);
+    html += `
+        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:12px;margin-bottom:16px;">
+            <div style="font-size:9px;text-transform:uppercase;letter-spacing:1px;color:#64748b;margin-bottom:8px;font-weight:700;">Student Details</div>
+            <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;font-size:10px;">
+                <div><span style="color:#94a3b8;">Name</span><br><b>${escapeHtml(student.name)}</b></div>
+                <div><span style="color:#94a3b8;">Admission No.</span><br><b>${escapeHtml(student.admissionNumber || student.id)}</b></div>
+                <div><span style="color:#94a3b8;">Program</span><br><b>${escapeHtml(student.program || '--')}</b></div>
+                <div><span style="color:#94a3b8;">Year / Status</span><br><b>Year ${student.year || 1} — ${escapeHtml(student.status)}</b></div>
+                ${student.email ? `<div><span style="color:#94a3b8;">Email</span><br><span>${escapeHtml(student.email)}</span></div>` : ''}
+                ${student.phone ? `<div><span style="color:#94a3b8;">Phone</span><br><span>${escapeHtml(student.phone)}</span></div>` : ''}
+                ${student.studyCenterId ? `<div><span style="color:#94a3b8;">Study Center</span><br><span>${escapeHtml(student.studyCenterId)}</span></div>` : ''}
+                ${student.enrollDate ? `<div><span style="color:#94a3b8;">Enrollment Date</span><br><span>${formatDate(student.enrollDate)}</span></div>` : ''}
+            </div>
+        </div>
+    `;
+    html += `
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:16px;">
+            <div style="text-align:center;padding:10px;border:1px solid #e2e8f0;border-radius:6px;"><div style="font-size:9px;text-transform:uppercase;color:#64748b;letter-spacing:0.5px;">Total Fee</div><div style="font-size:16px;font-weight:700;margin-top:4px;">${formatCurrency(studentFee)}</div></div>
+            <div style="text-align:center;padding:10px;border:1px solid #059669;border-radius:6px;background:#f0fdf4;"><div style="font-size:9px;text-transform:uppercase;color:#059669;letter-spacing:0.5px;">Total Paid</div><div style="font-size:16px;font-weight:700;color:#059669;margin-top:4px;">${formatCurrency(totalPaid)}</div></div>
+            <div style="text-align:center;padding:10px;border:1px solid ${balance > 0 ? '#dc2626' : '#059669'};border-radius:6px;background:${balance > 0 ? '#fef2f2' : '#f0fdf4'};"><div style="font-size:9px;text-transform:uppercase;color:${balance > 0 ? '#dc2626' : '#059669'};letter-spacing:0.5px;">Balance</div><div style="font-size:16px;font-weight:700;color:${balance > 0 ? '#dc2626' : '#059669'};margin-top:4px;">${formatCurrency(balance)}</div></div>
+            <div style="text-align:center;padding:10px;border:1px solid #e2e8f0;border-radius:6px;"><div style="font-size:9px;text-transform:uppercase;color:#64748b;letter-spacing:0.5px;">Payment %</div><div style="font-size:16px;font-weight:700;margin-top:4px;">${pctPaid}%</div></div>
+        </div>
+    `;
+    html += `<div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:#475569;padding-bottom:6px;border-bottom:2px solid #e2e8f0;margin-bottom:8px;">Payment History (${payments.length} transaction${payments.length !== 1 ? 's' : ''})</div>`;
+    if (payments.length) {
+        html += `<table style="width:100%;border-collapse:collapse;font-size:10px;margin-bottom:16px;"><thead><tr style="background:#f1f5f9;"><th style="padding:6px 8px;text-align:left;border-bottom:2px solid #e2e8f0;font-size:8px;text-transform:uppercase;letter-spacing:0.5px;color:#475569;">#</th><th style="padding:6px 8px;text-align:left;border-bottom:2px solid #e2e8f0;font-size:8px;text-transform:uppercase;letter-spacing:0.5px;color:#475569;">Date</th><th style="padding:6px 8px;text-align:left;border-bottom:2px solid #e2e8f0;font-size:8px;text-transform:uppercase;letter-spacing:0.5px;color:#475569;">Receipt No.</th><th style="padding:6px 8px;text-align:left;border-bottom:2px solid #e2e8f0;font-size:8px;text-transform:uppercase;letter-spacing:0.5px;color:#475569;">Amount</th><th style="padding:6px 8px;text-align:left;border-bottom:2px solid #e2e8f0;font-size:8px;text-transform:uppercase;letter-spacing:0.5px;color:#475569;">Method</th><th style="padding:6px 8px;text-align:left;border-bottom:2px solid #e2e8f0;font-size:8px;text-transform:uppercase;letter-spacing:0.5px;color:#475569;">Reference</th><th style="padding:6px 8px;text-align:right;border-bottom:2px solid #e2e8f0;font-size:8px;text-transform:uppercase;letter-spacing:0.5px;color:#475569;">Balance</th></tr></thead><tbody>`;
+        let runningBal = studentFee;
+        payments.forEach((p, idx) => {
+            runningBal -= p.amount;
+            html += `<tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:6px 8px;">${idx + 1}</td><td style="padding:6px 8px;">${formatDate(p.date)}</td><td style="padding:6px 8px;font-weight:600;">${escapeHtml(p.receiptNo || '--')}</td><td style="padding:6px 8px;">${formatCurrency(p.amount)}</td><td style="padding:6px 8px;text-transform:capitalize;">${escapeHtml(p.method)}</td><td style="padding:6px 8px;font-size:9px;color:#64748b;">${escapeHtml(p.reference || '--')}</td><td style="padding:6px 8px;text-align:right;font-weight:600;color:${runningBal > 0 ? '#dc2626' : '#059669'};">${formatCurrency(runningBal)}</td></tr>`;
+        });
+        html += `<tr style="background:#f1f5f9;font-weight:700;"><td colspan="3" style="padding:6px 8px;">TOTAL</td><td style="padding:6px 8px;">${formatCurrency(totalPaid)}</td><td colspan="2" style="padding:6px 8px;"></td><td style="padding:6px 8px;text-align:right;color:${balance > 0 ? '#dc2626' : '#059669'};">${formatCurrency(balance)}</td></tr>`;
+        html += `</tbody></table>`;
+    } else {
+        html += `<div style="text-align:center;padding:20px;color:#64748b;font-size:11px;">No payments recorded in this period.</div>`;
+    }
+    html += `
+        <div style="margin-top:24px;display:grid;grid-template-columns:1fr 1fr;gap:40px;font-size:10px;">
+            <div style="border-top:1px solid #1a1a2e;padding-top:6px;"><span style="color:#64748b;">Prepared By</span><br><span style="font-size:9px;color:#94a3b8;">Signature / Date</span></div>
+            <div style="border-top:1px solid #1a1a2e;padding-top:6px;"><span style="color:#64748b;">Approved By</span><br><span style="font-size:9px;color:#94a3b8;">Signature / Date</span></div>
+        </div>
+    `;
+    html += `<div style="margin-top:16px;padding-top:8px;border-top:1px solid #e2e8f0;text-align:center;font-size:8px;color:#94a3b8;">${refNo} — This is a computer-generated statement. ${escapeHtml(schoolName)} Finance Office.</div>`;
+    html += `</div>`;
+    return html;
+}
+
 async function generateFeeStatement(studentId, fromDate, toDate) {
     try {
-        const student = await dbGet('students', studentId);
-        if (!student) return showToast('Student not found');
-        const allPayments = await dbGetAll('payments');
-        const payments = allPayments.filter(p => p.studentId === studentId && isTuitionPayment(p) && p.date >= fromDate && p.date <= toDate).sort((a, b) => a.date.localeCompare(b.date));
-        const studentFee = getCachedStudentFee(student);
-        const totalPaid = payments.reduce((s, p) => s + p.amount, 0);
-        const balance = studentFee - totalPaid;
-        const pctPaid = studentFee > 0 ? Math.round((totalPaid / studentFee) * 100) : 0;
-        const refNo = generateRefNumber('FEE');
-        const branding = await dbGet('settings', 'branding');
-        const schoolName = branding ? branding.schoolName : 'College Management System';
-        let html = `<div id="statement-print-area" style="background:#fff;padding:20px;max-width:210mm;margin:0 auto;font-family:'Segoe UI',Arial,sans-serif;font-size:11px;color:#1a1a2e;">`;
-        html += await generateStatementHeader('STUDENT FEE STATEMENT', refNo, fromDate, toDate);
-        html += `
-            <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:12px;margin-bottom:16px;">
-                <div style="font-size:9px;text-transform:uppercase;letter-spacing:1px;color:#64748b;margin-bottom:8px;font-weight:700;">Student Details</div>
-                <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;font-size:10px;">
-                    <div><span style="color:#94a3b8;">Name</span><br><b>${escapeHtml(student.name)}</b></div>
-                    <div><span style="color:#94a3b8;">Admission No.</span><br><b>${escapeHtml(student.admissionNumber || student.id)}</b></div>
-                    <div><span style="color:#94a3b8;">Program</span><br><b>${escapeHtml(student.program || '--')}</b></div>
-                    <div><span style="color:#94a3b8;">Year / Status</span><br><b>Year ${student.year || 1} — ${escapeHtml(student.status)}</b></div>
-                    ${student.email ? `<div><span style="color:#94a3b8;">Email</span><br><span>${escapeHtml(student.email)}</span></div>` : ''}
-                    ${student.phone ? `<div><span style="color:#94a3b8;">Phone</span><br><span>${escapeHtml(student.phone)}</span></div>` : ''}
-                    ${student.studyCenterId ? `<div><span style="color:#94a3b8;">Study Center</span><br><span>${escapeHtml(student.studyCenterId)}</span></div>` : ''}
-                    ${student.enrollDate ? `<div><span style="color:#94a3b8;">Enrollment Date</span><br><span>${formatDate(student.enrollDate)}</span></div>` : ''}
-                </div>
-            </div>
-        `;
-        html += `
-            <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:16px;">
-                <div style="text-align:center;padding:10px;border:1px solid #e2e8f0;border-radius:6px;"><div style="font-size:9px;text-transform:uppercase;color:#64748b;letter-spacing:0.5px;">Total Fee</div><div style="font-size:16px;font-weight:700;margin-top:4px;">${formatCurrency(studentFee)}</div></div>
-                <div style="text-align:center;padding:10px;border:1px solid #059669;border-radius:6px;background:#f0fdf4;"><div style="font-size:9px;text-transform:uppercase;color:#059669;letter-spacing:0.5px;">Total Paid</div><div style="font-size:16px;font-weight:700;color:#059669;margin-top:4px;">${formatCurrency(totalPaid)}</div></div>
-                <div style="text-align:center;padding:10px;border:1px solid ${balance > 0 ? '#dc2626' : '#059669'};border-radius:6px;background:${balance > 0 ? '#fef2f2' : '#f0fdf4'};"><div style="font-size:9px;text-transform:uppercase;color:${balance > 0 ? '#dc2626' : '#059669'};letter-spacing:0.5px;">Balance</div><div style="font-size:16px;font-weight:700;color:${balance > 0 ? '#dc2626' : '#059669'};margin-top:4px;">${formatCurrency(balance)}</div></div>
-                <div style="text-align:center;padding:10px;border:1px solid #e2e8f0;border-radius:6px;"><div style="font-size:9px;text-transform:uppercase;color:#64748b;letter-spacing:0.5px;">Payment %</div><div style="font-size:16px;font-weight:700;margin-top:4px;">${pctPaid}%</div></div>
-            </div>
-        `;
-        html += `<div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:#475569;padding-bottom:6px;border-bottom:2px solid #e2e8f0;margin-bottom:8px;">Payment History (${payments.length} transaction${payments.length !== 1 ? 's' : ''})</div>`;
-        if (payments.length) {
-            html += `<table style="width:100%;border-collapse:collapse;font-size:10px;margin-bottom:16px;"><thead><tr style="background:#f1f5f9;"><th style="padding:6px 8px;text-align:left;border-bottom:2px solid #e2e8f0;font-size:8px;text-transform:uppercase;letter-spacing:0.5px;color:#475569;">#</th><th style="padding:6px 8px;text-align:left;border-bottom:2px solid #e2e8f0;font-size:8px;text-transform:uppercase;letter-spacing:0.5px;color:#475569;">Date</th><th style="padding:6px 8px;text-align:left;border-bottom:2px solid #e2e8f0;font-size:8px;text-transform:uppercase;letter-spacing:0.5px;color:#475569;">Receipt No.</th><th style="padding:6px 8px;text-align:left;border-bottom:2px solid #e2e8f0;font-size:8px;text-transform:uppercase;letter-spacing:0.5px;color:#475569;">Amount</th><th style="padding:6px 8px;text-align:left;border-bottom:2px solid #e2e8f0;font-size:8px;text-transform:uppercase;letter-spacing:0.5px;color:#475569;">Method</th><th style="padding:6px 8px;text-align:left;border-bottom:2px solid #e2e8f0;font-size:8px;text-transform:uppercase;letter-spacing:0.5px;color:#475569;">Reference</th><th style="padding:6px 8px;text-align:right;border-bottom:2px solid #e2e8f0;font-size:8px;text-transform:uppercase;letter-spacing:0.5px;color:#475569;">Balance</th></tr></thead><tbody>`;
-            let runningBal = studentFee;
-            payments.forEach((p, idx) => {
-                runningBal -= p.amount;
-                html += `<tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:6px 8px;">${idx + 1}</td><td style="padding:6px 8px;">${formatDate(p.date)}</td><td style="padding:6px 8px;font-weight:600;">${escapeHtml(p.receiptNo || '--')}</td><td style="padding:6px 8px;">${formatCurrency(p.amount)}</td><td style="padding:6px 8px;text-transform:capitalize;">${escapeHtml(p.method)}</td><td style="padding:6px 8px;font-size:9px;color:#64748b;">${escapeHtml(p.reference || '--')}</td><td style="padding:6px 8px;text-align:right;font-weight:600;color:${runningBal > 0 ? '#dc2626' : '#059669'};">${formatCurrency(runningBal)}</td></tr>`;
-            });
-            html += `<tr style="background:#f1f5f9;font-weight:700;"><td colspan="3" style="padding:6px 8px;">TOTAL</td><td style="padding:6px 8px;">${formatCurrency(totalPaid)}</td><td colspan="2" style="padding:6px 8px;"></td><td style="padding:6px 8px;text-align:right;color:${balance > 0 ? '#dc2626' : '#059669'};">${formatCurrency(balance)}</td></tr>`;
-            html += `</tbody></table>`;
-        } else {
-            html += `<div style="text-align:center;padding:20px;color:#64748b;font-size:11px;">No payments recorded in this period.</div>`;
-        }
-        html += `
-            <div style="margin-top:24px;display:grid;grid-template-columns:1fr 1fr;gap:40px;font-size:10px;">
-                <div style="border-top:1px solid #1a1a2e;padding-top:6px;"><span style="color:#64748b;">Prepared By</span><br><span style="font-size:9px;color:#94a3b8;">Signature / Date</span></div>
-                <div style="border-top:1px solid #1a1a2e;padding-top:6px;"><span style="color:#64748b;">Approved By</span><br><span style="font-size:9px;color:#94a3b8;">Signature / Date</span></div>
-            </div>
-        `;
-        html += `<div style="margin-top:16px;padding-top:8px;border-top:1px solid #e2e8f0;text-align:center;font-size:8px;color:#94a3b8;">${refNo} — This is a computer-generated statement. ${escapeHtml(schoolName)} Finance Office.</div>`;
-        html += `</div>`;
+        const html = await buildFeeStatementHtml(studentId, fromDate, toDate);
         document.getElementById('statement-output').innerHTML = html;
     } catch (err) {
         showToast('Failed to generate fee statement: ' + err.message, { type: 'danger' });
         console.error('generateFeeStatement error:', err);
+    }
+}
+
+// Generate a student fee statement, save it as a fee-statement certificate record,
+// and open a preview modal with a "Send PDF on WhatsApp" button. The send path
+// (sendDocWhatsApp) first tries the server WhatsApp Cloud API document send
+// (no download required), then falls back to client-side Web Share with a
+// generated PDF blob, then download + link. The native statement print/download
+// path (generateFeeStatement / printStatement) is unchanged.
+async function sendFeeStatementWhatsApp(studentId, fromDate, toDate) {
+    if (!requireFinanceRole()) return;
+    try {
+        const student = await dbGet('students', studentId);
+        if (!student) return showToast('Student not found!');
+        if (!student.phone) return showToast('No phone number on file for this student — add one, then send again.');
+
+        showToast('Generating fee statement...', { type: 'info' });
+
+        const html = await buildFeeStatementHtml(studentId, fromDate, toDate);
+
+        const docId = 'FEE-' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).substr(2, 4).toUpperCase();
+        const vCode = generateVerificationCode();
+        const cert = {
+            id: 'CERT-' + Date.now() + Math.random().toString(36).substr(2, 6).toUpperCase(),
+            studentId,
+            studentName: student.name,
+            admission: student.admissionNumber || '',
+            program: student.program || '',
+            type: 'fee-statement',
+            docTitle: 'Fee Statement',
+            content: html,
+            docId,
+            vCode,
+            generatedAt: new Date().toISOString()
+        };
+
+        try { await dbPut('certificates', cert); }
+        catch (e) { console.error('Fee statement save failed:', e); return showToast('Could not save the fee statement. Please try again.', { type: 'danger' }); }
+
+        showModal('Fee Statement — ' + escapeHtml(student.name), html, `<button class="btn btn-success" onclick="sendDocWhatsApp('${cert.id}')">📲 Send PDF on WhatsApp</button> <button class="btn btn-outline" onclick="closeModal()">Close</button>`);
+        logAudit('generated', 'fee-statement', { studentId, docId });
+        showToast('Fee statement generated!');
+    } catch (err) {
+        showToast('Failed to generate fee statement: ' + err.message, { type: 'danger' });
+        console.error('sendFeeStatementWhatsApp error:', err);
     }
 }
 async function generateIncomeStatement(fromDate, toDate) {
