@@ -16462,6 +16462,23 @@ async function getCertificatePdfBlob(cert) {
             try { URL.revokeObjectURL(url); } catch (e) {}
         }
     }
+    // 2. Server-rendered PDF endpoint: works for HTML-based records
+    //    (fee statements, transcripts, letters) where content is HTML, not
+    //    base64 PDF. Requires an authenticated staff session, which the sender
+    //    has. Returns real PDF bytes rendered by Puppeteer — far more reliable
+    //    than client-side html2pdf for complex layouts.
+    try {
+        const pdfUrl = '/api/certificate/' + encodeURIComponent(cert.docId || cert.id) + '/pdf?v=' + encodeURIComponent(cert.vCode || '');
+        const res = await fetch(pdfUrl, { headers: (typeof getAuthHeaders === 'function') ? getAuthHeaders() : {} });
+        if (res.ok) {
+            const blob = await res.blob();
+            if (blob && blob.size > 0) {
+                return { blob: (blob.type === 'application/pdf') ? blob : new Blob([blob], { type: 'application/pdf' }), filename };
+            }
+        }
+    } catch (e) {
+        console.warn('Server PDF endpoint failed, trying html2pdf:', e);
+    }
     const content = cert.content || '';
     if (!content) throw new Error('Nothing to generate');
     if (typeof html2pdf === 'undefined') throw new Error('PDF library not loaded');
