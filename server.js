@@ -11112,8 +11112,16 @@ return json(res, 200, result);
         // Global deletion rule: no role other than the owner/admin may remove
         // any record (lessons, students, courses, or any other store), even if
         // a store-level rule would otherwise allow that role to write.
+        // A student may still drop (delete) their OWN enrollment record — that
+        // is self-service on their own record, not administrative deletion of
+        // another's data. Ownership is re-verified server-side below. Everything
+        // else (store clears, lessons, students, courses, other people's data)
+        // stays owner/admin only.
         if (req.method === 'DELETE' && !canDeleteData(user)) {
-            return json(res, 403, { error: 'Only the owner or an administrator can delete data' });
+            const selfDrop = store === 'enrollments' && !!key && user && user.role === 'student';
+            if (!selfDrop) {
+                return json(res, 403, { error: 'Only the owner or an administrator can delete data' });
+            }
         }
         // Students may NOT write users — EXCEPT their own terms-acceptance record,
         // which is read by the Terms modal at login. The PUT handler below still
@@ -11868,6 +11876,17 @@ if (store === 'settings' && value.key === 'assistantAccess' && !hasAdminPrivileg
             }
             if (store === 'enrollments' && user && user.role === 'student' && isAlumniAccount(user)) {
                 return json(res, 403, { error: 'Alumni academic records cannot be removed here' });
+            }
+            // A student may drop only their OWN enrollment — never another
+            // student's record. Resolve the session's student id server-side;
+            // never trust the client's claimed identity.
+            if (store === 'enrollments' && user && user.role === 'student' && doomed) {
+                const sid = serverStudentId(user);
+                const aliases = studentAliases(user);
+                const recSid = String(doomed.studentId || '');
+                if (!sid || (recSid !== sid && !aliases.has(recSid))) {
+                    return json(res, 403, { error: 'You may only drop your own enrollment' });
+                }
             }
             const _scDel = scopeWrite(user, store, doomed, doomed);
             if (_scDel) return json(res, 403, { error: _scDel });
