@@ -11430,6 +11430,9 @@ const parsed = JSON.parse(body);
                     if (store === 'settings' && value.key === 'assistantAccess' && !hasAdminPrivileges(user)) {
                         return json(res, 403, { error: 'Only administrators can change assistant access' });
                     }
+                    if (store === 'settings' && (value.key === 'diplomaPdfConfig' || value.key === 'completionPdfConfig') && !hasAdminPrivileges(user)) {
+                        return json(res, 403, { error: 'Only the owner or an administrator can change official document templates and signatures' });
+                    }
                     if (store === 'settings' && value.key === 'adminAccess' && !isOwnerUser(user)) {
                         return json(res, 403, { error: 'Only the owner can change which tabs the administrator may open' });
                     }
@@ -11767,6 +11770,9 @@ if (store === 'settings' && value.key === 'sessionSecurity' && !isOwnerOrAdminUs
                     }
 if (store === 'settings' && value.key === 'assistantAccess' && !hasAdminPrivileges(user)) {
                         return json(res, 403, { error: 'Only administrators can change assistant access' });
+                    }
+                    if (store === 'settings' && (value.key === 'diplomaPdfConfig' || value.key === 'completionPdfConfig') && !hasAdminPrivileges(user)) {
+                        return json(res, 403, { error: 'Only the owner or an administrator can change official document templates and signatures' });
                     }
                     if (store === 'settings' && value.key === 'adminAccess' && !isOwnerUser(user)) {
                         return json(res, 403, { error: 'Only the owner can change which tabs the administrator may open' });

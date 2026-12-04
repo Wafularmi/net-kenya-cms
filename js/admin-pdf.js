@@ -1,5 +1,20 @@
 // ===== PDF-TEMPLATE DIPLOMA SYSTEM =====
+// RULE OF THUMB: the owner is the overall authority and always holds every
+// administrator privilege. Official document templates/signatures are shared
+// records: changing them can delete another officer's work, so only the owner
+// or an administrator may do it. Always admit the owner through the shared
+// client helper instead of comparing role strings.
+function _docConfigAdmin() {
+    let u = {};
+    try { u = JSON.parse(sessionStorage.getItem('currentUser') || '{}'); } catch (e) {}
+    const ok = (typeof isAdminPrivileged === 'function')
+        ? isAdminPrivileged(u)
+        : (u.role === 'admin' || u.role === 'owner' || u.isOwner === true);
+    if (!ok) showToast('Only the owner or an administrator can change official document templates and signatures.', { type: 'danger' });
+    return ok;
+}
 async function handleDiplomaPdfUpload(event) {
+    if (!_docConfigAdmin()) { try { event.target.value = ''; } catch (e) {} return; }
     const file = event.target.files[0];
     if (!file) return;
     if (file.type !== 'application/pdf') return showToast('Please upload a PDF file', { type: 'danger' });
@@ -49,6 +64,7 @@ async function pdfSigStudio(role, storeKey, prefix, fileUrl) {
     });
 }
 async function handleDiplomaSigUpload(role, event) {
+    if (!_docConfigAdmin()) { try { event.target.value = ''; } catch (e) {} return; }
     const file = event.target.files[0];
     if (!file) return;
     event.target.value = '';
@@ -60,6 +76,15 @@ async function handleDiplomaSigUpload(role, event) {
         window._diplomaSigs[role] = result.dataUrl;
         const preview = document.getElementById('diploma-sig-' + role + '-preview');
         if (preview) { preview.src = result.dataUrl; preview.style.display = 'block'; }
+        // Persist immediately. The generator reads the STORED config, so an
+        // upload that only lives in the preview is silently missing from the
+        // diploma unless the operator happens to press Save again.
+        if (window._diplomaPdfTemplate) {
+            try { await saveDiplomaPdfConfig(true); }
+            catch (e) { console.warn('Auto-save after diploma signature upload failed:', e); }
+        } else {
+            showToast('Signature ready — save a PDF template to store it.', { type: 'info' });
+        }
     } catch (e) { showToast('Could not process that signature: ' + e.message, 'danger'); }
 }
 
@@ -706,7 +731,8 @@ async function detectDiplomaFieldsWithAI() {
     }
 }
 
-async function saveDiplomaPdfConfig() {
+async function saveDiplomaPdfConfig(silent) {
+    if (!_docConfigAdmin()) return;
     if (window._diplomaPdfUploading) {
         showToast('Waiting for PDF upload to finish...', { type: 'info' });
         let waited = 0;
@@ -726,6 +752,30 @@ async function saveDiplomaPdfConfig() {
     const statusEl = document.getElementById('diploma-save-status');
     if (btn) { btn.disabled = true; btn.querySelector('.btn-text').textContent = 'Saving...'; btn.querySelector('.btn-loading').style.display = 'inline'; }
     if (statusEl) { statusEl.textContent = 'Saving...'; statusEl.style.color = 'var(--accent)'; }
+
+    // Merge with the stored config so a save can never delete a signature that
+    // is absent from the in-memory draft. An empty draft (fresh page, failed
+    // load, or a different tab) must fall back to what is already on the
+    // server — never write null over a good signature.
+    let _existingDiploma = {};
+    try {
+        const _rec = await dbGet('settings', 'diplomaPdfConfig');
+        _existingDiploma = (_rec && _rec.value) ? _rec.value : (_rec || {});
+    } catch (e) {}
+    const _existingSigs = (_existingDiploma && _existingDiploma.sigs) || {};
+    const _draftSigs = window._diplomaSigs || {};
+    const _sigImg = (role) => {
+        const d = _draftSigs[role];
+        if (d && typeof d === 'object') { if (d.img || d.data) return d.img || d.data; }
+        else if (typeof d === 'string' && d.indexOf('data:image/') === 0) return d;
+        const e = _existingSigs[role];
+        return (e && typeof e === 'object' ? e.img : e) || null;
+    };
+    const _numOr = (id, fallback) => {
+        const el = document.getElementById(id);
+        const v = el ? Number(el.value) : NaN;
+        return Number.isFinite(v) ? v : fallback;
+    };
 
     const config = {
         template: window._diplomaPdfTemplate || null,
@@ -749,18 +799,18 @@ async function saveDiplomaPdfConfig() {
             return { kind: kind || 'auto' };
         })(),
         sigs: {
-            registrar: { img: (window._diplomaSigs || {}).registrar || null, x: +document.getElementById('diploma-sig-registrar-x').value, y: +document.getElementById('diploma-sig-registrar-y').value, w: +document.getElementById('diploma-sig-registrar-w').value, r: +(document.getElementById('diploma-sig-registrar-r')?.value || 0) },
-            dean: { img: (window._diplomaSigs || {}).dean || null, x: +document.getElementById('diploma-sig-dean-x').value, y: +document.getElementById('diploma-sig-dean-y').value, w: +document.getElementById('diploma-sig-dean-w').value, r: +(document.getElementById('diploma-sig-dean-r')?.value || 0) },
-            director: { img: (window._diplomaSigs || {}).director || null, x: +document.getElementById('diploma-sig-director-x').value, y: +document.getElementById('diploma-sig-director-y').value, w: +document.getElementById('diploma-sig-director-w').value, r: +(document.getElementById('diploma-sig-director-r')?.value || 0) },
-            presenter: { img: (window._diplomaSigs || {}).presenter || null, x: +(document.getElementById('diploma-sig-presenter-x')?.value || 40), y: +(document.getElementById('diploma-sig-presenter-y')?.value || 240), w: +(document.getElementById('diploma-sig-presenter-w')?.value || 50), r: +(document.getElementById('diploma-sig-presenter-r')?.value || 0), line: (document.getElementById('diploma-sig-presenter-line')?.value || 'left') },
-            trainer: { img: (window._diplomaSigs || {}).trainer || null, x: +(document.getElementById('diploma-sig-trainer-x')?.value || 170), y: +(document.getElementById('diploma-sig-trainer-y')?.value || 240), w: +(document.getElementById('diploma-sig-trainer-w')?.value || 50), r: +(document.getElementById('diploma-sig-trainer-r')?.value || 0), line: (document.getElementById('diploma-sig-trainer-line')?.value || 'right') }
+            registrar: { img: _sigImg('registrar'), x: _numOr('diploma-sig-registrar-x', 40), y: _numOr('diploma-sig-registrar-y', 240), w: _numOr('diploma-sig-registrar-w', 50), r: _numOr('diploma-sig-registrar-r', 0) },
+            dean: { img: _sigImg('dean'), x: _numOr('diploma-sig-dean-x', 105), y: _numOr('diploma-sig-dean-y', 240), w: _numOr('diploma-sig-dean-w', 50), r: _numOr('diploma-sig-dean-r', 0) },
+            director: { img: _sigImg('director'), x: _numOr('diploma-sig-director-x', 170), y: _numOr('diploma-sig-director-y', 240), w: _numOr('diploma-sig-director-w', 50), r: _numOr('diploma-sig-director-r', 0) },
+            presenter: { img: _sigImg('presenter'), x: _numOr('diploma-sig-presenter-x', 40), y: _numOr('diploma-sig-presenter-y', 240), w: _numOr('diploma-sig-presenter-w', 50), r: _numOr('diploma-sig-presenter-r', 0), line: (document.getElementById('diploma-sig-presenter-line')?.value || 'left') },
+            trainer: { img: _sigImg('trainer'), x: _numOr('diploma-sig-trainer-x', 170), y: _numOr('diploma-sig-trainer-y', 240), w: _numOr('diploma-sig-trainer-w', 50), r: _numOr('diploma-sig-trainer-r', 0), line: (document.getElementById('diploma-sig-trainer-line')?.value || 'right') }
         }
     };
     try {
         await dbSet('settings', 'diplomaPdfConfig', config);
         try { localStorage.setItem('nkcms_diplomaPdfConfig_backup', JSON.stringify(config)); } catch (e) {}
         try { tplCacheClear('diplomaPdfConfig'); } catch {}
-        showToast('Diploma PDF configuration saved!', { type: 'success' });
+        if (!silent) showToast('Diploma PDF configuration saved!', { type: 'success' });
         if (statusEl) { statusEl.textContent = '✓ Saved successfully'; statusEl.style.color = 'var(--success)'; }
     } catch (e) {
         const hint = /403/.test(e.message || '') ? ' Session expired — log out and log back in, then retry.' : '';
@@ -774,6 +824,7 @@ async function saveDiplomaPdfConfig() {
 
 // ============ Completion Certificate PDF Template ============
 async function handleCompletionPdfUpload(event) {
+    if (!_docConfigAdmin()) { try { event.target.value = ''; } catch (e) {} return; }
     const file = event.target.files[0];
     if (!file) return;
     if (file.type !== 'application/pdf') return showToast('Please upload a PDF file', { type: 'danger' });
@@ -804,6 +855,7 @@ async function handleCompletionPdfUpload(event) {
     reader.readAsArrayBuffer(file);
 }
 async function handleCompletionSigUpload(role, event) {
+    if (!_docConfigAdmin()) { try { event.target.value = ''; } catch (e) {} return; }
     const file = event.target.files[0];
     if (!file) return;
     event.target.value = '';
@@ -815,6 +867,13 @@ async function handleCompletionSigUpload(role, event) {
         window._completionSigs[role] = result.dataUrl;
         const preview = document.getElementById('completion-sig-' + role + '-preview');
         if (preview) { preview.src = result.dataUrl; preview.style.display = 'block'; }
+        // Persist immediately: the generator only reads what is stored.
+        if (window._completionPdfTemplate) {
+            try { await saveCompletionPdfConfig(true); }
+            catch (e) { console.warn('Auto-save after completion signature upload failed:', e); }
+        } else {
+            showToast('Signature ready — save a PDF template to store it.', { type: 'info' });
+        }
     } catch (e) { showToast('Could not process that signature: ' + e.message, 'danger'); }
 }
 let _completionCanvasScale = 1;
@@ -1123,7 +1182,8 @@ function applyCompletionPresetCoords(preset) {
     positionCompletionOverlayLabels();
     showToast('Applied ' + preset + ' preset coordinates', { type: 'success' });
 }
-async function saveCompletionPdfConfig() {
+async function saveCompletionPdfConfig(silent) {
+    if (!_docConfigAdmin()) return;
     if (window._completionPdfUploading) {
         showToast('Waiting for PDF upload to finish...', { type: 'info' });
         let waited = 0;
@@ -1141,6 +1201,27 @@ async function saveCompletionPdfConfig() {
     const statusEl = document.getElementById('completion-save-status');
     if (btn) { btn.disabled = true; btn.querySelector('.btn-text').textContent = 'Saving...'; btn.querySelector('.btn-loading').style.display = 'inline'; }
     if (statusEl) { statusEl.textContent = 'Saving...'; statusEl.style.color = 'var(--accent)'; }
+    // Never overwrite a stored signature with null just because the in-memory
+    // draft is empty (fresh page / failed load / another tab).
+    let _existingCompletion = {};
+    try {
+        const _rec = await dbGet('settings', 'completionPdfConfig');
+        _existingCompletion = (_rec && _rec.value) ? _rec.value : (_rec || {});
+    } catch (e) {}
+    const _existingCSigs = (_existingCompletion && _existingCompletion.sigs) || {};
+    const _draftCSigs = window._completionSigs || {};
+    const _cSigImg = (role) => {
+        const d = _draftCSigs[role];
+        if (d && typeof d === 'object') { if (d.img || d.data) return d.img || d.data; }
+        else if (typeof d === 'string' && d.indexOf('data:image/') === 0) return d;
+        const e = _existingCSigs[role];
+        return (e && typeof e === 'object' ? e.img : e) || null;
+    };
+    const _cNumOr = (id, fallback) => {
+        const el = document.getElementById(id);
+        const v = el ? Number(el.value) : NaN;
+        return Number.isFinite(v) ? v : fallback;
+    };
     const config = {
         template: window._completionPdfTemplate || null,
         // X from the left edge, Y from the bottom edge (the X/Y axes meet at
@@ -1161,16 +1242,16 @@ async function saveCompletionPdfConfig() {
             return { kind: kind || 'auto' };
         })(),
         sigs: {
-            registrar: { img: (window._completionSigs || {}).registrar || null, x: +document.getElementById('completion-sig-registrar-x').value, y: +document.getElementById('completion-sig-registrar-y').value, w: +document.getElementById('completion-sig-registrar-w').value, r: +(document.getElementById('completion-sig-registrar-r')?.value || 0) },
-            dean: { img: (window._completionSigs || {}).dean || null, x: +document.getElementById('completion-sig-dean-x').value, y: +document.getElementById('completion-sig-dean-y').value, w: +document.getElementById('completion-sig-dean-w').value, r: +(document.getElementById('completion-sig-dean-r')?.value || 0) },
-            director: { img: (window._completionSigs || {}).director || null, x: +document.getElementById('completion-sig-director-x').value, y: +document.getElementById('completion-sig-director-y').value, w: +document.getElementById('completion-sig-director-w').value, r: +(document.getElementById('completion-sig-director-r')?.value || 0) }
+            registrar: { img: _cSigImg('registrar'), x: _cNumOr('completion-sig-registrar-x', 105), y: _cNumOr('completion-sig-registrar-y', 240), w: _cNumOr('completion-sig-registrar-w', 50), r: _cNumOr('completion-sig-registrar-r', 0) },
+            dean: { img: _cSigImg('dean'), x: _cNumOr('completion-sig-dean-x', 105), y: _cNumOr('completion-sig-dean-y', 240), w: _cNumOr('completion-sig-dean-w', 50), r: _cNumOr('completion-sig-dean-r', 0) },
+            director: { img: _cSigImg('director'), x: _cNumOr('completion-sig-director-x', 105), y: _cNumOr('completion-sig-director-y', 240), w: _cNumOr('completion-sig-director-w', 50), r: _cNumOr('completion-sig-director-r', 0) }
         }
     };
     try {
         await dbSet('settings', 'completionPdfConfig', config);
         try { localStorage.setItem('nkcms_completionPdfConfig_backup', JSON.stringify(config)); } catch (e) {}
         try { tplCacheClear('completionPdfConfig'); } catch {}
-        showToast('Completion Certificate PDF configuration saved!', { type: 'success' });
+        if (!silent) showToast('Completion Certificate PDF configuration saved!', { type: 'success' });
         if (statusEl) { statusEl.textContent = '✓ Saved successfully'; statusEl.style.color = 'var(--success)'; }
     } catch (e) {
         const hint = /403/.test(e.message || '') ? ' Session expired — log out and log back in, then retry.' : '';

@@ -9958,7 +9958,11 @@ async function deleteAgreement(id, studentId) {
 }
 function hasFinanceManage() {
     const u = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
-    if (['admin', 'finance', 'registrar', 'coordinator'].includes(u.role)) return true;
+    // RULE OF THUMB: the owner always holds every administrator privilege.
+    // Admit the owner/administrator through the shared helper, not by listing
+    // role strings (an 'owner' record must never fail an admin checkpoint).
+    if (isAdminPrivileged(u)) return true;
+    if (['finance', 'registrar', 'coordinator'].includes(u.role)) return true;
     if (u.role === 'assistant') return !(_assistantAccessCache && _assistantAccessCache['finance'] === false);
     return false;
 }
@@ -14931,79 +14935,6 @@ async function loadDiplomaPdfConfig() {
     showToast('Config loaded');
 }
 
-// ---- Diploma signature upload handlers (called from index.html form) ----
-async function handleDiplomaSigUpload(role, event) {
-    const file = event.target.files[0];
-    if (!file) return;
-    event.target.value = '';
-    try {
-        const url = await readFileAsDataUrl(file);
-        window._diplomaSigs = window._diplomaSigs || {};
-        window._diplomaSigs[role] = window._diplomaSigs[role] || {};
-        window._diplomaSigs[role].img = url;
-        const preview = document.getElementById('diploma-sig-' + role + '-preview');
-        if (preview) { preview.src = url; preview.style.display = 'block'; }
-        showToast(SIGNATURE_LABELS[role] || role + ' signature uploaded.');
-    } catch (e) { showToast('Could not upload that image: ' + e.message, 'danger'); }
-}
-
-function onDiplomaSigLineChange(role, value) {
-    const xEl = document.getElementById('diploma-sig-' + role + '-x');
-    if (!xEl) return;
-    if (value === 'left') { xEl.value = '40'; }
-    else if (value === 'right') { xEl.value = '170'; }
-    // 'custom' keeps whatever X is already set
-    const lineEl = document.getElementById('diploma-sig-' + role + '-line');
-    if (lineEl) lineEl.value = value;
-}
-
-function onDiplomaSigXChange(role) {
-    const lineEl = document.getElementById('diploma-sig-' + role + '-line');
-    if (lineEl) lineEl.value = 'custom';
-}
-
-// ---- Save diploma PDF config (called from index.html Save Template button) ----
-async function saveDiplomaPdfConfig() {
-    try {
-        const rec = await dbGet('settings', 'diplomaPdfConfig');
-        let config = (rec && rec.value) ? rec.value : rec;
-        if (!config) config = {};
-        config.template = window._diplomaPdfTemplate || '';
-        config.sigs = window._diplomaSigs || {};
-        config.font = document.getElementById('diploma-font') ? document.getElementById('diploma-font').value : config.font;
-        config.color = document.getElementById('diploma-text-color') ? document.getElementById('diploma-text-color').value : config.color;
-        const showWebsiteEl = document.getElementById('diploma-show-website');
-        if (showWebsiteEl) config.showWebsite = showWebsiteEl.checked;
-        const paperSel = document.getElementById('diploma-paper-size');
-        if (paperSel) {
-            const kind = paperSel.value;
-            if (kind === 'custom') {
-                config.paper = { kind: 'custom', wMm: Number(document.getElementById('diploma-paper-w').value) || 297, hMm: Number(document.getElementById('diploma-paper-h').value) || 210 };
-            } else {
-                config.paper = { kind: kind === 'auto' ? 'auto' : kind };
-            }
-        }
-        // Field positions
-        ['name','adm','date','docid','vcode','website'].forEach(f => {
-            const xEl = document.getElementById('diploma-fx-' + f);
-            const yEl = document.getElementById('diploma-fy-' + f);
-            const sEl = document.getElementById('diploma-fs-' + f);
-            if (config.fields === undefined) config.fields = {};
-            if (xEl && xEl.value !== '') config.fields[f] = config.fields[f] || {};
-            if (xEl && xEl.value !== '') config.fields[f].x = Number(xEl.value);
-            if (yEl && yEl.value !== '') config.fields[f].y = Number(yEl.value);
-            if (sEl && sEl.value !== '') config.fields[f].size = Number(sEl.value);
-        });
-        await dbPut('settings', { key: 'diplomaPdfConfig', value: config });
-        try { localStorage.setItem('nkcms_diplomaPdfConfig_backup', JSON.stringify(config)); } catch (e) {}
-        window._diplomaSigs = config.sigs || {};
-        showToast('Diploma PDF config saved!');
-        logAudit('updated', 'diploma-pdf-config', { sigs: Object.keys(config.sigs || {}) });
-    } catch (e) {
-        showToast('Failed to save diploma config: ' + e.message, { type: 'danger' });
-        console.error('saveDiplomaPdfConfig error:', e);
-    }
-}
 let _diplomaGenRestored = [];
 let _diplomaGenStudents = [];
 let _diplomaGenUsed = [];
