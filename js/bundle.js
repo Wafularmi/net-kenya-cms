@@ -15057,8 +15057,9 @@ async function generateDiplomaPdf() {
     const nameOverride = document.getElementById('diploma-pdf-name-override').value.trim();
     if (!studentId) return showToast('Select a student!');
     if (!gradDate) return showToast('Enter graduation date!');
-    // Student + template config in parallel; template bytes reused from session cache.
+    // Student + branding + template config in parallel; template bytes reused from session cache.
     const studentP = dbGet('students', studentId);
+    const brandingP = dbGet('settings', 'branding').catch(() => null);
     let config = null, pdfBytes = null;
     try {
         const hit = tplCacheGet('diplomaPdfConfig');
@@ -15103,6 +15104,17 @@ async function generateDiplomaPdf() {
         page = map.page;
         const student = await studentP;
         if (!student) throw new Error('Student not found — please refresh and retry.');
+        // Fall back to the signatures uploaded on Settings → Signatures. Staff
+        // upload a registrar/dean/director signature there; the diploma must use
+        // it unless a diploma-specific image overrides it. Previously the
+        // diploma only read diplomaPdfConfig.sigs, so a signature uploaded on
+        // the Signatures screen never appeared on the diploma at all.
+        const _bRec = await brandingP;
+        const _branding = (_bRec && _bRec.value && typeof _bRec.value === 'object') ? _bRec.value : (_bRec || {});
+        const _brandSig = (r) => r === 'registrar' ? _branding.sig_registrar
+            : r === 'dean' ? _branding.sig_dean
+            : r === 'director' ? _branding.sig_director
+            : null;
         const displayName = nameOverride || student.name;
         const docId = 'DIP-' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).substr(2, 4).toUpperCase();
         const vCode = generateVerificationCode();
@@ -15139,8 +15151,19 @@ async function generateDiplomaPdf() {
             drawField('www.netfoundation.ke', wf);
         }
         for (const role of ['registrar', 'dean', 'director', 'presenter', 'trainer']) {
-            const sig = config.sigs && config.sigs[role];
-            if (!sig) continue;
+            const conf = config.sigs && config.sigs[role];
+            const imgOf = (v) => (typeof v === 'string' ? v : (v && (v.img || v.data)) || null);
+            // A diploma-specific image wins; otherwise use the signature uploaded
+            // on the Signatures screen. Positions still come from the diploma
+            // config (or sensible defaults when this slot was never configured).
+            const img = imgOf(conf) || _brandSig(role);
+            if (!img) continue;
+            const base = (conf && typeof conf === 'object') ? conf : {};
+            const sig = Object.assign({
+                x: { registrar: 40, dean: 105, director: 170, presenter: 40, trainer: 170 }[role] || 40,
+                y: 240, w: 50, r: 0,
+                line: role === 'presenter' ? 'left' : (role === 'trainer' ? 'right' : null)
+            }, base, { img });
             try {
                 const sigImg = await embedGeneratorSignature(pdfDoc, sig);
                 if (!sigImg) continue;
@@ -15152,7 +15175,7 @@ async function generateDiplomaPdf() {
                 // on the template; 'custom' (and legacy configs) use stored X.
                 const lineFrac = sig.line === 'left' ? 0.19 : (sig.line === 'right' ? 0.81 : null);
                 const sigX = lineFrac === null ? (Number(sig.x) || 0) : tplWidthMm * lineFrac;
-            page.drawImage(sigImg, { x: tplMapX(map, sigX) * mmToPt - sigW / 2, y: tplMapY(map, sigY) * mmToPt - sigH / 2, width: sigW, height: sigH, rotate: sigRotate });
+                page.drawImage(sigImg, { x: tplMapX(map, sigX) * mmToPt - sigW / 2, y: tplMapY(map, sigY) * mmToPt - sigH / 2, width: sigW, height: sigH, rotate: sigRotate });
             } catch (e) { console.warn('Signature embed failed for ' + role + ':', e); }
         }
         let outBytes;
@@ -25629,7 +25652,15 @@ async function loadBranding(light) {
     }
 }
 async function saveBranding() {
-    const branding = { key: 'branding', schoolName: document.getElementById('settings-school-name').value.trim(), tagline: document.getElementById('settings-tagline').value.trim(), initials: document.getElementById('settings-initials').value.trim().toUpperCase(), accentColor: document.getElementById('settings-accent-color').value, theme: document.getElementById('settings-theme').value, kraPin: document.getElementById('settings-kra-pin').value.trim(), receiptFooter: document.getElementById('settings-receipt-footer').value.trim(), postalAddress: document.getElementById('settings-postalAddress').value.trim(), city: document.getElementById('settings-city').value.trim(), phone: document.getElementById('settings-phone').value.trim(), email: document.getElementById('settings-email').value.trim(), website: document.getElementById('settings-website').value.trim(), termsContent: document.getElementById('settings-terms-content').value, termsUpdated: document.getElementById('settings-terms-updated').value, protectionEnabled: document.getElementById('settings-protection').checked };
+    // RULE OF THUMB: never replace a shared record with a partial copy. The
+    // branding record also holds the uploaded signatures, seals, signature
+    // preferences/layout and partner logos. Rebuilding it from just the form
+    // fields silently deleted every signature — which is exactly why uploaded
+    // signatures disappeared from transcripts, letters, statements and the
+    // diploma. Merge the form fields over what is already stored instead.
+    const prevRaw = await dbGet('settings', 'branding').catch(() => null);
+    const prev = (prevRaw && prevRaw.value && typeof prevRaw.value === 'object') ? prevRaw.value : (prevRaw || {});
+    const branding = Object.assign({}, prev, { key: 'branding', schoolName: document.getElementById('settings-school-name').value.trim(), tagline: document.getElementById('settings-tagline').value.trim(), initials: document.getElementById('settings-initials').value.trim().toUpperCase(), accentColor: document.getElementById('settings-accent-color').value, theme: document.getElementById('settings-theme').value, kraPin: document.getElementById('settings-kra-pin').value.trim(), receiptFooter: document.getElementById('settings-receipt-footer').value.trim(), postalAddress: document.getElementById('settings-postalAddress').value.trim(), city: document.getElementById('settings-city').value.trim(), phone: document.getElementById('settings-phone').value.trim(), email: document.getElementById('settings-email').value.trim(), website: document.getElementById('settings-website').value.trim(), termsContent: document.getElementById('settings-terms-content').value, termsUpdated: document.getElementById('settings-terms-updated').value, protectionEnabled: document.getElementById('settings-protection').checked });
     const readFile = (input) => new Promise(resolve => {
         if (!input || !input.files || !input.files[0]) return resolve(null);
         const reader = new FileReader();
@@ -25637,32 +25668,19 @@ async function saveBranding() {
         reader.readAsDataURL(input.files[0]);
     });
     const logoData = await readFile(document.getElementById('settings-logo'));
-    if (logoData) {
-        branding.logo = logoData;
-    } else {
-        const existing = await dbGet('settings', 'branding');
-        if (existing && existing.logo) branding.logo = existing.logo;
-    }
+    if (logoData) branding.logo = logoData;
     const receiptData = await readFile(document.getElementById('settings-receipt-logo'));
-    if (receiptData) {
-        branding.receiptLogo = receiptData;
-    } else {
-        const existing = await dbGet('settings', 'branding');
-        if (existing && existing.receiptLogo) branding.receiptLogo = existing.receiptLogo;
-    }
+    if (receiptData) branding.receiptLogo = receiptData;
     ['partner1', 'partner2'].forEach(which => {
         const pImg = document.getElementById(`settings-${which}-preview`);
         const pName = document.getElementById(`settings-${which}-name`);
         if (pName) branding[`${which}Name`] = pName.value.trim();
         if (pImg && pImg.style.display !== 'none' && pImg.src && pImg.src.startsWith('data:')) branding[`${which}Logo`] = pImg.src;
     });
-    const prev = await dbGet('settings', 'branding');
-    if (prev && prev.termsContent !== branding.termsContent) {
+    if (prev.termsContent !== branding.termsContent) {
         branding.termsVersion = (prev.termsVersion || 0) + 1;
-    } else if (prev) {
-        branding.termsVersion = prev.termsVersion || (prev.termsContent ? 1 : 0);
     } else {
-        branding.termsVersion = branding.termsContent ? 1 : 0;
+        branding.termsVersion = prev.termsVersion || (prev.termsContent ? 1 : 0);
     }
     await dbPut('settings', branding);
     loadBranding();
@@ -25757,7 +25775,13 @@ async function handleSigUpload(role, event) {
     event.target.value = '';
     try {
         const url = await readFileAsDataUrl(file);
-        await openSignatureStudio(role, 'signature', SIGNATURE_LABELS[role] || role, url);
+        const result = await openSignatureStudio(role, 'signature', SIGNATURE_LABELS[role] || role, url);
+        // Persist immediately so the signature appears on documents without a
+        // separate "Save Signatures" click (same guarantee as the diploma).
+        if (result && (result.dataUrl || result.placement)) {
+            await saveSignatures(true);
+            showToast('Signature saved — it will appear on generated documents.');
+        }
     } catch (e) { showToast('Could not open that image: ' + e.message, 'danger'); }
 }
 async function handleStampUpload(event) {
@@ -25766,7 +25790,11 @@ async function handleStampUpload(event) {
     event.target.value = '';
     try {
         const url = await readFileAsDataUrl(file);
-        await openSignatureStudio('stamp', 'stamp', SIGNATURE_LABELS.stamp, url);
+        const result = await openSignatureStudio('stamp', 'stamp', SIGNATURE_LABELS.stamp, url);
+        if (result && (result.dataUrl || result.placement)) {
+            await saveSignatures(true);
+            showToast('College stamp saved — it will appear on generated documents.');
+        }
     } catch (e) { showToast('Could not open that image: ' + e.message, 'danger'); }
 }
 async function handleSchoolSealUpload(event) {
@@ -25775,7 +25803,11 @@ async function handleSchoolSealUpload(event) {
     event.target.value = '';
     try {
         const url = await readFileAsDataUrl(file);
-        await openSignatureStudio('seal', 'seal', SIGNATURE_LABELS.seal, url);
+        const result = await openSignatureStudio('seal', 'seal', SIGNATURE_LABELS.seal, url);
+        if (result && (result.dataUrl || result.placement)) {
+            await saveSignatures(true);
+            showToast('School seal saved — it will appear on generated documents.');
+        }
     } catch (e) { showToast('Could not open that image: ' + e.message, 'danger'); }
 }
 function onSealPositionChange() {
@@ -25790,7 +25822,7 @@ function onSealPositionChange() {
         }
     } catch (e) {}
 }
-async function saveSignatures() {
+async function saveSignatures(silent) {
     const branding = await dbGet('settings', 'branding') || { key: 'branding' };
     const roles = ['registrar', 'dean', 'director', 'finance'];
     roles.forEach(role => {
@@ -25837,18 +25869,24 @@ async function saveSignatures() {
     }
     const prefsEnabled = document.getElementById('signature-prefs-enabled');
     if (prefsEnabled) branding.signaturePrefsEnabled = !!prefsEnabled.checked;
-    const prefs = {};
-    document.querySelectorAll('.sig-pref').forEach(cb => {
-        const doc = cb.getAttribute('data-doc');
-        const role = cb.getAttribute('data-role');
-        if (!prefs[doc]) prefs[doc] = [];
-        if (cb.checked) prefs[doc].push(role);
-    });
-    branding.signaturePrefs = prefs;
+    // Only rebuild the preference map when the preference controls are on the
+    // page. An auto-save from an upload must not blank preferences that were
+    // configured on another screen.
+    const prefEls = document.querySelectorAll('.sig-pref');
+    if (prefEls.length) {
+        const prefs = {};
+        prefEls.forEach(cb => {
+            const doc = cb.getAttribute('data-doc');
+            const role = cb.getAttribute('data-role');
+            if (!prefs[doc]) prefs[doc] = [];
+            if (cb.checked) prefs[doc].push(role);
+        });
+        branding.signaturePrefs = prefs;
+    }
     branding.signatureLayout = Object.assign({}, branding.signatureLayout || {}, window._signatureLayoutDraft || {});
     await dbPut('settings', branding);
     loadBranding();
-    showToast('Signatures, Seals & Preferences saved!');
+    if (!silent) showToast('Signatures, Seals & Preferences saved!');
     logAudit('updated', 'signatures', branding);
 }
 async function loadSignatures() {

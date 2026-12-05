@@ -1515,8 +1515,9 @@ async function generateCompletionPdf() {
     const nameOverride = document.getElementById('completion-pdf-name-override').value.trim();
     if (!studentId) return showToast('Select a student!');
     if (!compDate) return showToast('Enter completion date!');
-    // Student + template config in parallel; template bytes reused from session cache.
+    // Student + branding + template config in parallel; template bytes reused from session cache.
     const studentP = dbGet('students', studentId);
+    const brandingP = dbGet('settings', 'branding').catch(() => null);
     let config = null, pdfBytes = null;
     try {
         const hit = tplCacheGet('completionPdfConfig');
@@ -1553,6 +1554,15 @@ async function generateCompletionPdf() {
         page = map.page;
         const student = await studentP;
         if (!student) throw new Error('Student not found — please refresh and retry.');
+        // Same fallback as the diploma: signatures uploaded on the Signatures
+        // screen must appear on the completion certificate unless a
+        // completion-specific image overrides them.
+        const _bRec = await brandingP;
+        const _branding = (_bRec && _bRec.value && typeof _bRec.value === 'object') ? _bRec.value : (_bRec || {});
+        const _brandSig = (r) => r === 'registrar' ? _branding.sig_registrar
+            : r === 'dean' ? _branding.sig_dean
+            : r === 'director' ? _branding.sig_director
+            : null;
         const displayName = nameOverride || student.name;
         const docId = 'CMP-' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).substr(2, 4).toUpperCase();
         const vCode = generateVerificationCode();
@@ -1584,12 +1594,16 @@ async function generateCompletionPdf() {
         drawField('Doc ID: ' + docId, config.fields.docid);
         drawField('Verify: ' + vCode, config.fields.vcode);
         for (const role of ['registrar', 'dean', 'director']) {
-            const sig = config.sigs && config.sigs[role];
-            if (!sig) continue;
+            const conf = config.sigs && config.sigs[role];
+            const imgOf = (v) => (typeof v === 'string' ? v : (v && (v.img || v.data)) || null);
+            const img = imgOf(conf) || _brandSig(role);
+            if (!img) continue;
+            const base = (conf && typeof conf === 'object') ? conf : {};
+            const sig = Object.assign({ x: role === 'registrar' ? 40 : (role === 'dean' ? 105 : 170), y: 240, w: 50, r: 0 }, base, { img });
             try {
                 const sigImg = await embedGeneratorSignature(pdfDoc, sig);
                 if (!sigImg) continue;
-                const sigW = sig.w * mmToPt;
+                const sigW = (Number(sig.w) || 50) * mmToPt;
                 const sigH = sigW * (sigImg.height / sigImg.width);
                 const sigY = tplYBottom(config, sig.y, map.tplHmm);
                 const sigRotate = (typeof PDFLib !== 'undefined' && PDFLib.degrees && sig.r) ? PDFLib.degrees(Number(sig.r)) : undefined;
