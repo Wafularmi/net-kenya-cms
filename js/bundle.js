@@ -15150,20 +15150,42 @@ async function generateDiplomaPdf() {
             const wf = (config.fields && config.fields.website) || { x: 10, y: 12, size: 9 };
             drawField('www.netfoundation.ke', wf);
         }
+        // Signature positions are in template millimetres. A saved slot is only
+        // trusted when it actually lands inside the page: older configs carry
+        // Y=240 (top-origin legacy), which is off-page on a 210mm-tall
+        // landscape diploma. The image was embedded but invisible. Fall back to
+        // page-relative positions near the signature lines instead.
+        const _sigDefaults = (role) => {
+            const h = Number(map.tplHmm) || 297;
+            const w = Number(map.wMm) || tplWidthMm || 210;
+            const targetY = Math.max(15, Math.min(h - 15, h * 0.18));
+            return {
+                x: role === 'registrar' ? w * 0.2 : role === 'dean' ? w * 0.5 : role === 'director' ? w * 0.8 : (role === 'presenter' ? w * 0.2 : w * 0.8),
+                y: tplHasBottomOrigin(config) ? targetY : (h - targetY),
+                w: 50, r: 0,
+                line: role === 'presenter' ? 'left' : (role === 'trainer' ? 'right' : null)
+            };
+        };
+        const _sigPosOk = (obj) => {
+            if (!obj || typeof obj !== 'object') return false;
+            const h = Number(map.tplHmm) || 297;
+            const w = Number(map.wMm) || tplWidthMm || 210;
+            const effY = tplYBottom(config, obj.y, h);
+            const effX = obj.line === 'left' ? w * 0.19 : (obj.line === 'right' ? w * 0.81 : Number(obj.x));
+            return Number.isFinite(effY) && effY >= 8 && effY <= h - 8
+                && Number.isFinite(effX) && effX >= 5 && effX <= w - 5;
+        };
+        let _sigsPlaced = 0;
         for (const role of ['registrar', 'dean', 'director', 'presenter', 'trainer']) {
             const conf = config.sigs && config.sigs[role];
             const imgOf = (v) => (typeof v === 'string' ? v : (v && (v.img || v.data)) || null);
             // A diploma-specific image wins; otherwise use the signature uploaded
-            // on the Signatures screen. Positions still come from the diploma
-            // config (or sensible defaults when this slot was never configured).
+            // on the Signatures screen.
             const img = imgOf(conf) || _brandSig(role);
             if (!img) continue;
-            const base = (conf && typeof conf === 'object') ? conf : {};
-            const sig = Object.assign({
-                x: { registrar: 40, dean: 105, director: 170, presenter: 40, trainer: 170 }[role] || 40,
-                y: 240, w: 50, r: 0,
-                line: role === 'presenter' ? 'left' : (role === 'trainer' ? 'right' : null)
-            }, base, { img });
+            const base = _sigPosOk(conf) ? Object.assign({}, conf) : _sigDefaults(role);
+            const sig = Object.assign({ w: 50, r: 0 }, base, { img });
+            if (!(Number(sig.w) > 0)) sig.w = 50;
             try {
                 const sigImg = await embedGeneratorSignature(pdfDoc, sig);
                 if (!sigImg) continue;
@@ -15176,6 +15198,7 @@ async function generateDiplomaPdf() {
                 const lineFrac = sig.line === 'left' ? 0.19 : (sig.line === 'right' ? 0.81 : null);
                 const sigX = lineFrac === null ? (Number(sig.x) || 0) : tplWidthMm * lineFrac;
                 page.drawImage(sigImg, { x: tplMapX(map, sigX) * mmToPt - sigW / 2, y: tplMapY(map, sigY) * mmToPt - sigH / 2, width: sigW, height: sigH, rotate: sigRotate });
+                _sigsPlaced++;
             } catch (e) { console.warn('Signature embed failed for ' + role + ':', e); }
         }
         let outBytes;
@@ -15203,7 +15226,8 @@ async function generateDiplomaPdf() {
         catch (e) { console.error('Diploma save failed:', e); return showToast('Could not save the certificate, so it was not issued. Please try again.', { type: 'danger' }); }
         showModal('Diploma Certificate — ' + displayName, modalContent, `<button class="btn btn-primary" onclick="window.open('${url}','_blank')">Open PDF</button> <button class="btn btn-outline" onclick="downloadDiplomaPdfBlob('${url}','${displayName}')">Download</button> <button class="btn btn-success" onclick="sendDocWhatsApp('${cert.id}')">📲 Send on WhatsApp</button>`);
         logAudit('generated', 'diploma', { studentId, docId });
-        showToast('Diploma generated! ' + displayName + ' removed from dropdown.');
+        if (_sigsPlaced) showToast('Diploma generated! ' + displayName + ' removed from dropdown.');
+        else showToast('Diploma generated without signatures. Upload or re-upload them in Settings → Signatures, then regenerate.', { type: 'warning', duration: 8000 });
     } catch (err) {
         console.error('Diploma PDF error:', err);
         showToast('Failed to generate diploma: ' + err.message, { type: 'danger' });

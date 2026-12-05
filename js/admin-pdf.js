@@ -1593,13 +1593,37 @@ async function generateCompletionPdf() {
         drawField(dateStr, config.fields.date);
         drawField('Doc ID: ' + docId, config.fields.docid);
         drawField('Verify: ' + vCode, config.fields.vcode);
+        // Same page-relative placement rule as the diploma: a stale Y=240 slot
+        // is off-page on a landscape template and would make the signature
+        // invisible, so only trust coordinates that land inside the page.
+        const _cSigDefaults = (role) => {
+            const h = Number(map.tplHmm) || 297;
+            const w = Number(map.wMm) || 210;
+            const targetY = Math.max(15, Math.min(h - 15, h * 0.18));
+            return {
+                x: role === 'registrar' ? w * 0.2 : (role === 'dean' ? w * 0.5 : w * 0.8),
+                y: tplHasBottomOrigin(config) ? targetY : (h - targetY),
+                w: 50, r: 0
+            };
+        };
+        const _cSigPosOk = (obj) => {
+            if (!obj || typeof obj !== 'object') return false;
+            const h = Number(map.tplHmm) || 297;
+            const w = Number(map.wMm) || 210;
+            const effY = tplYBottom(config, obj.y, h);
+            const effX = Number(obj.x);
+            return Number.isFinite(effY) && effY >= 8 && effY <= h - 8
+                && Number.isFinite(effX) && effX >= 5 && effX <= w - 5;
+        };
+        let _sigsPlaced = 0;
         for (const role of ['registrar', 'dean', 'director']) {
             const conf = config.sigs && config.sigs[role];
             const imgOf = (v) => (typeof v === 'string' ? v : (v && (v.img || v.data)) || null);
             const img = imgOf(conf) || _brandSig(role);
             if (!img) continue;
-            const base = (conf && typeof conf === 'object') ? conf : {};
-            const sig = Object.assign({ x: role === 'registrar' ? 40 : (role === 'dean' ? 105 : 170), y: 240, w: 50, r: 0 }, base, { img });
+            const base = _cSigPosOk(conf) ? Object.assign({}, conf) : _cSigDefaults(role);
+            const sig = Object.assign({ w: 50, r: 0 }, base, { img });
+            if (!(Number(sig.w) > 0)) sig.w = 50;
             try {
                 const sigImg = await embedGeneratorSignature(pdfDoc, sig);
                 if (!sigImg) continue;
@@ -1608,6 +1632,7 @@ async function generateCompletionPdf() {
                 const sigY = tplYBottom(config, sig.y, map.tplHmm);
                 const sigRotate = (typeof PDFLib !== 'undefined' && PDFLib.degrees && sig.r) ? PDFLib.degrees(Number(sig.r)) : undefined;
                 page.drawImage(sigImg, { x: tplMapX(map, sig.x) * mmToPt - sigW / 2, y: tplMapY(map, sigY) * mmToPt - sigH / 2, width: sigW, height: sigH, rotate: sigRotate });
+                _sigsPlaced++;
             } catch (e) { console.warn('Signature embed failed for ' + role + ':', e); }
         }
         let outBytes;
@@ -1634,7 +1659,8 @@ async function generateCompletionPdf() {
         catch (e) { console.error('Completion save failed:', e); return showToast('Could not save the certificate, so it was not issued. Please try again.', { type: 'danger' }); }
         showModal('Completion Certificate — ' + displayName, modalContent, `<button class="btn btn-primary" onclick="window.open('${url}','_blank')">Open PDF</button> <button class="btn btn-outline" onclick="downloadCompletionPdfBlob('${url}','${displayName}')">Download</button> <button class="btn btn-success" onclick="sendDocWhatsApp('${cert.id}')">📲 Send on WhatsApp</button>`);
         logAudit('generated', 'completion', { studentId, docId });
-        showToast('Completion certificate generated! ' + displayName + ' removed from dropdown.');
+        if (_sigsPlaced) showToast('Completion certificate generated! ' + displayName + ' removed from dropdown.');
+        else showToast('Completion certificate generated without signatures. Upload or re-upload them in Settings → Signatures, then regenerate.', { type: 'warning', duration: 8000 });
     } catch (err) {
         console.error('Completion PDF error:', err);
         showToast('Failed to generate completion certificate: ' + err.message, { type: 'danger' });
