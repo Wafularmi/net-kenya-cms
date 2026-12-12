@@ -1303,6 +1303,7 @@ const PUBLIC_HTML_FILES = new Set([
 const PUBLIC_ASSET_DIRS = [
     { prefix: '/css/', exts: ['.css'] },
     { prefix: '/js/', exts: ['.js'] },
+    { prefix: '/js/face-models/', exts: ['.json', ''] }, // face-api tiny detector model (manifest + shard)
     { prefix: '/manual-screenshots/', exts: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg'] }
 ];
 
