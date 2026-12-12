@@ -8480,7 +8480,18 @@ function resolveStudentResults(allGrades, studentId, opts) {
     const courseById = new Map();
     courses.forEach(c => { if (c && c.id) courseById.set(c.id, c); });
     const semester = (options.semester === undefined || options.semester === null || options.semester === '' || String(options.semester) === 'all') ? 'all' : String(options.semester);
-    const mine = (allGrades || []).filter(g => g && g.studentId === studentId && isCourseLevelGrade(g));
+    const idSet = new Set(
+        [studentId]
+            .concat(Array.isArray(options.studentIds) ? options.studentIds : (options.studentIds && typeof options.studentIds === 'object' && typeof options.studentIds[Symbol.iterator] === 'function' ? Array.from(options.studentIds) : []))
+            .filter(v => v !== undefined && v !== null && String(v).trim() !== '')
+            .map(String)
+    );
+    const mine = (allGrades || []).filter(g => {
+        if (!g || !isCourseLevelGrade(g)) return false;
+        const gid = g.studentId;
+        if (gid === undefined || gid === null || String(gid).trim() === '') return false;
+        return idSet.size ? idSet.has(String(gid)) : String(gid) === String(studentId);
+    });
     const eligible = semester === 'all' ? mine : mine.filter(g => String(g.semester) === semester);
     // one authoritative record per course + semester
     const perCourseSem = new Map();
@@ -12672,7 +12683,15 @@ async function _generateTranscriptBody() {
     const courses = await dbGetAll('courses');
     // Transcript semesters are curriculum groups of 3 courses in settings order.
     // For a specific group, resolve across all stored grade semesters for those courses.
-    const allGrades = (await dbGetAll('grades')).filter(g => g.studentId === studentId);
+    const allStudents = await dbGetAll('students').catch(() => []);
+    const samePerson = allStudents.filter(s => s && (
+        String(s.id) === String(studentId) ||
+        (student.admissionNumber && String(s.admissionNumber).trim() && String(s.admissionNumber).trim().toLowerCase() === String(student.admissionNumber).trim().toLowerCase()) ||
+        (student.email && String(s.email).trim() && String(s.email).trim().toLowerCase() === String(student.email).trim().toLowerCase()) ||
+        (student.phone && String(s.phone).trim() && String(s.phone).trim() === String(student.phone).trim())
+    ));
+    const studentIds = new Set([studentId, student.id, student.admissionNumber, student.phone, student.email, student.username, ...samePerson.flatMap(s => [s.id, s.studentId, s.admissionNumber, s.phone, s.email, s.username])].filter(v => v !== undefined && v !== null && String(v).trim() !== '').map(String));
+    const allGrades = (await dbGetAll('grades')).filter(g => g && studentIds.has(String(g.studentId)));
     const payments = await dbGetAll('payments');
     const chapel = await dbGetAll('chapel');
     const attendance = await dbGetAll('attendance');
@@ -12689,10 +12708,13 @@ async function _generateTranscriptBody() {
     const accentColor = branding ? branding.accentColor : '#f59e0b';
     const center = student.studyCenterId ? centers.find(c => c.id === student.studyCenterId) : null;
     // Resolve all course results; builder groups by 3-per-semester in settings order.
-    const results = resolveStudentResults(allGrades, studentId, { semester: 'all', courses: courses });
-    const totalPaid = tuitionPaid(payments, studentId);
-    const studentChapel = chapel.filter(c => c.studentId === studentId && (c.status === 'present' || c.status === 'late')).length;
-    const studentAttendance = attendance.filter(a => a.studentId === studentId);
+    // Include linked/duplicate student IDs so grades recorded under a merged/old record are not missed.
+    const results = resolveStudentResults(allGrades, studentId, { semester: 'all', courses: courses, studentIds: Array.from(studentIds) });
+    const totalPaid = (typeof tuitionPaidForIds === 'function')
+        ? tuitionPaidForIds(payments, Array.from(studentIds))
+        : tuitionPaid(payments, studentId);
+    const studentChapel = chapel.filter(c => c && studentIds.has(String(c.studentId)) && (c.status === 'present' || c.status === 'late')).length;
+    const studentAttendance = attendance.filter(a => a && studentIds.has(String(a.studentId)));
     const attendedClasses = studentAttendance.filter(a => a.status === 'present' || a.status === 'late').length;
     const attendancePct = studentAttendance.length > 0 ? Math.round((attendedClasses / studentAttendance.length) * 100) : 0;
     const docId = 'TRX-' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).substr(2, 4).toUpperCase();
@@ -12740,9 +12762,10 @@ function buildProfessionalTranscript(data) {
     // RESULTS OF RECORD - course-level results only (a per-assessment mark is a
     // component of a course grade, never the grade). The caller resolves them
     // so every screen and every document print exactly the same numbers.
+    const fallbackStudentIds = [student && student.id, student && student.studentId, student && student.admissionNumber, student && student.phone, student && student.email, student && student.username].filter(Boolean);
     let resultRows = Array.isArray(data.resultRows)
         ? data.resultRows
-        : resolveStudentResults(allGrades || grades || [], student && student.id, { semester: semester, courses: courses }).rows;
+        : resolveStudentResults(allGrades || grades || [], student && student.id, { semester: semester, courses: courses, studentIds: data.studentIds || fallbackStudentIds }).rows;
     // Order courses the same way as the Courses tab and Student Hub: by the
     // course sequence/order (course.order). Optionally group by semester.
     const courseMap = {};
@@ -13822,8 +13845,16 @@ async function generateFinalTranscript() {
     setGradeScale(academic && academic.grading ? academic.grading : 'standard');
     const centers = await getCenters();
     const payments = await dbGetAll('payments');
-    const fromEnrollments = enrollments.filter(e => e.studentId === studentId).map(e => e.courseId);
-    const savedGrades = allGrades.filter(g => g.studentId === studentId);
+    const allStudents = await dbGetAll('students').catch(() => []);
+    const samePerson = allStudents.filter(s => s && (
+        String(s.id) === String(studentId) ||
+        (student.admissionNumber && String(s.admissionNumber).trim() && String(s.admissionNumber).trim().toLowerCase() === String(student.admissionNumber).trim().toLowerCase()) ||
+        (student.email && String(s.email).trim() && String(s.email).trim().toLowerCase() === String(student.email).trim().toLowerCase()) ||
+        (student.phone && String(s.phone).trim() && String(s.phone).trim() === String(student.phone).trim())
+    ));
+    const studentIds = new Set([studentId, student.id, student.admissionNumber, student.phone, student.email, student.username, ...samePerson.flatMap(s => [s.id, s.studentId, s.admissionNumber, s.phone, s.email, s.username])].filter(v => v !== undefined && v !== null && String(v).trim() !== '').map(String));
+    const fromEnrollments = enrollments.filter(e => e && studentIds.has(String(e.studentId))).map(e => e.courseId);
+    const savedGrades = allGrades.filter(g => g && studentIds.has(String(g.studentId)));
     const fromSaved = savedGrades.map(g => g.courseId);
     const allCourseIds = new Set([...fromEnrollments, ...fromSaved]);
     const courseOrder = (typeof getTranscriptCourseOrder === 'function') ? getTranscriptCourseOrder().map(x => String(x).toUpperCase()) : [
@@ -13856,7 +13887,7 @@ async function generateFinalTranscript() {
     // RESULTS OF RECORD - resolved exactly as the Official Transcript resolves
     // them, so both documents print the same score, letter and grade point for
     // every course that has a recorded result.
-    const recordedResults = resolveStudentResults(allGrades, studentId, { semester: 'all', courses: courses });
+    const recordedResults = resolveStudentResults(allGrades, studentId, { semester: 'all', courses: courses, studentIds: Array.from(studentIds) });
     const recordedByCourse = recordedResults.byCourse;
     let courseResults = [];
     let totalCredits = 0;          // credits of RECORDED results (these drive the CGPA)
