@@ -6002,20 +6002,153 @@ async function showStudentForm(student = null) {
     const defaultMonth = now.getMonth() + 1;
     const defaultYear = String(now.getFullYear()).slice(-2);
     const programs = await getProgramsList();
-    const content = `<input type="hidden" id="student-edit-id" value="${student ? student.id : ''}"><div class="form-group"><label>Passport Photo (Recommended)</label><div style="display:flex;align-items:center;gap:12px;"><div id="student-photo-preview" style="width:60px;height:60px;border-radius:50%;border:2px solid var(--border);overflow:hidden;display:flex;align-items:center;justify-content:center;background:var(--bg-input);font-size:24px;color:var(--text-muted);flex-shrink:0;">${student && student.photo ? `<img src="${student.photo}" style="width:100%;height:100%;object-fit:cover;">` : (student ? (student.name || '?').charAt(0).toUpperCase() : '📷')}</div><div><input type="file" id="student-photo-input" accept="image/*" capture="user" style="font-size:12px;" onchange="previewStudentPhoto(event)"><div style="font-size:10px;color:var(--text-muted);margin-top:4px;">Max 500KB. JPEG or PNG.</div></div></div></div><div class="form-group"><label>Full Name *</label><input type="text" id="student-name" value="${student ? student.name : ''}" required></div><div class="form-row"><div class="form-group"><label>Email</label><input type="email" id="student-email" value="${student ? student.email || '' : ''}"></div><div class="form-group"><label>Phone</label><input type="text" id="student-phone" value="${student ? student.phone || '' : ''}"></div></div><div class="form-row"><div class="form-group"><label>Date of Birth</label><input type="date" id="student-dob" value="${student ? student.dob || '' : ''}"></div><div class="form-group"><label>Gender</label><select id="student-gender"><option value="">Select</option><option value="male" ${student && student.gender === 'male' ? 'selected' : ''}>Male</option><option value="female" ${student && student.gender === 'female' ? 'selected' : ''}>Female</option></select></div></div><div class="form-row"><div class="form-group"><label>Country</label><select id="student-country"><option value="">Unassigned (visible to all)</option></select></div></div><div class="form-group"><label><input type="checkbox" id="student-gradsponsored" ${student && student.gradSponsored ? 'checked' : ''} style="margin-right:6px;">Graduation fee sponsored (owes no graduation fee)</label></div><div class="form-group"><label>Study Center *</label><select id="student-center" onchange="onStudentCenterChange()"><option value="">Select Study Center...</option>${centers.map(c => `<option value="${c.id}" ${student && student.studyCenterId === c.id ? 'selected' : ''}>${c.name} (${c.code})</option>`).join('')}</select></div><div style="padding:12px;background:var(--bg-input);border-radius:var(--radius);margin-bottom:12px;"><div style="font-size:12px;font-weight:600;color:var(--accent);margin-bottom:8px;">Admission Number</div><div class="form-row"><div class="form-group"><label>Generation Mode</label><select id="adm-mode" onchange="toggleAdmissionMode()"><option value="auto" ${student && student.admMode === 'manual' ? '' : 'selected'}>Auto-Generate</option><option value="manual" ${student && student.admMode === 'manual' ? 'selected' : ''}>Manual Entry</option></select></div><div class="form-group"><label>Registration Date</label><input type="date" id="adm-date" value="${student ? student.enrollDate || new Date().toISOString().split('T')[0] : new Date().toISOString().split('T')[0]}" onchange="updateAdmissionPreview()"></div></div><div id="adm-auto-section"><div style="font-size:13px;margin-top:4px;">Format: <b>${initials}</b> / <span id="adm-preview-center">XXXX</span> / <span id="adm-preview-month">${defaultMonth}</span> - <span id="adm-preview-year">${defaultYear}</span> / <span id="adm-preview-seq">001</span></div><div style="font-size:18px;font-weight:700;color:var(--accent);margin-top:8px;" id="adm-full-preview">${initials}/XXXX/${defaultMonth}-${defaultYear}/001</div></div><div id="adm-manual-section" style="display:none;"><div class="form-group"><label>Manual Admission Number</label><input type="text" id="adm-manual-input" value="${student ? student.admissionNumber || '' : ''}" placeholder="Enter custom admission number"></div></div></div><div class="form-row"><div class="form-group"><label>Program</label><select id="student-program" onchange="onStudentProgramChange(this)"><option value="">Select Program...</option>${programs.map(p => `<option value="${p}" ${student && student.program === p ? 'selected' : ''}>${p}</option>`).join('')}${student && student.program && !programs.includes(student.program) ? `<option value="${student.program}" selected>${student.program}</option>` : ''}</select></div><div class="form-row"><div class="form-group"><label>Year</label><input type="number" id="student-year" value="${student ? student.year || 1 : 1}" min="1" max="3" oninput="var a=document.getElementById('student-year-auto');if(a)a.checked=false;"></div><div class="form-group"><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="student-year-auto" ${student && student.yearAuto !== false ? 'checked' : ''}> Auto-calculate from registration date (max Year 3)</label></div></div><div class="form-row"><div class="form-group"><label>Fee Amount</label><input type="number" id="student-fee" value="${student ? getCachedStudentFee(student) : 0}"></div><div class="form-group"><label>Installment Plan</label><select id="student-installment"><option value="">None</option><option value="2" ${student && student.installments == 2 ? 'selected' : ''}>2 Payments</option><option value="3" ${student && student.installments == 3 ? 'selected' : ''}>3 Payments</option><option value="4" ${student && student.installments == 4 ? 'selected' : ''}>4 Payments</option></select></div></div><div class="form-row"><div class="form-group"><label>Status</label><select id="student-status"><option value="active" ${student && student.status === 'active' ? 'selected' : ''}>Active</option><option value="inactive" ${student && student.status === 'inactive' ? 'selected' : ''}>Inactive</option><option value="graduated" ${student && student.status === 'graduated' ? 'selected' : ''}>Graduated</option><option value="suspended" ${student && student.status === 'suspended' ? 'selected' : ''}>Suspended</option><option value="dropped" ${student && student.status === 'dropped' ? 'selected' : ''}>Dropped</option></select></div></div><div class="form-group" style="margin-top:4px;"><label class="checkbox-label"><input type="checkbox" id="student-test-account" onchange="onTestAccountToggle()" ${student && student.testAccount ? 'checked' : ''}> 🧪 This is a <b>Test Account</b> (no real admission number, no login created)</label></div><div class="form-group"><label>Address</label><textarea id="student-address">${student ? student.address || '' : ''}</textarea></div><div class="form-group"><label>Emergency Contact</label><input type="text" id="student-emergency" value="${student ? student.emergency || '' : ''}"></div><div class="form-group"><label>Notes</label><textarea id="student-notes">${student ? student.notes || '' : ''}</textarea></div>`;
+    const content = `<input type="hidden" id="student-edit-id" value="${student ? student.id : ''}"><div class="form-group"><label>Passport Photo (Selfie) <span style="color:var(--danger);">*</span></label><div style="display:flex;align-items:flex-start;gap:12px;"><div id="student-photo-preview" style="width:72px;height:72px;border-radius:50%;border:2px solid var(--border);overflow:hidden;display:flex;align-items:center;justify-content:center;background:var(--bg-input);font-size:24px;color:var(--text-muted);flex-shrink:0;">${student && student.photo ? `<img src="${student.photo}" style="width:100%;height:100%;object-fit:cover;">` : (student ? (student.name || '?').charAt(0).toUpperCase() : '📷')}</div><div style="flex:1;"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;"><label class="btn btn-outline btn-sm" style="margin:0;cursor:pointer;font-size:11px;">📷 Take Selfie<input type="file" id="student-photo-camera" accept="image/*" capture="user" style="display:none;" onchange="previewStudentPhoto(event)"></label><label class="btn btn-outline btn-sm" style="margin:0;cursor:pointer;font-size:11px;">📁 Upload Photo<input type="file" id="student-photo-input" accept="image/*" style="display:none;" onchange="previewStudentPhoto(event)"></label></div><div style="font-size:10px;color:var(--text-muted);margin-top:6px;">Required. Take a clear selfie or upload a passport photo. Face must be visibly clear, front-facing, and well lit. Max 500KB (JPEG/PNG).</div><div id="student-photo-status" style="font-size:11px;margin-top:4px;color:var(--text-muted);"></div></div></div></div><div class="form-group"><label>Full Name *</label><input type="text" id="student-name" value="${student ? student.name : ''}" required></div><div class="form-row"><div class="form-group"><label>Email</label><input type="email" id="student-email" value="${student ? student.email || '' : ''}"></div><div class="form-group"><label>Phone</label><input type="text" id="student-phone" value="${student ? student.phone || '' : ''}"></div></div><div class="form-row"><div class="form-group"><label>Date of Birth</label><input type="date" id="student-dob" value="${student ? student.dob || '' : ''}"></div><div class="form-group"><label>Gender</label><select id="student-gender"><option value="">Select</option><option value="male" ${student && student.gender === 'male' ? 'selected' : ''}>Male</option><option value="female" ${student && student.gender === 'female' ? 'selected' : ''}>Female</option></select></div></div><div class="form-row"><div class="form-group"><label>Country</label><select id="student-country"><option value="">Unassigned (visible to all)</option></select></div></div><div class="form-group"><label><input type="checkbox" id="student-gradsponsored" ${student && student.gradSponsored ? 'checked' : ''} style="margin-right:6px;">Graduation fee sponsored (owes no graduation fee)</label></div><div class="form-group"><label>Study Center *</label><select id="student-center" onchange="onStudentCenterChange()"><option value="">Select Study Center...</option>${centers.map(c => `<option value="${c.id}" ${student && student.studyCenterId === c.id ? 'selected' : ''}>${c.name} (${c.code})</option>`).join('')}</select></div><div style="padding:12px;background:var(--bg-input);border-radius:var(--radius);margin-bottom:12px;"><div style="font-size:12px;font-weight:600;color:var(--accent);margin-bottom:8px;">Admission Number</div><div class="form-row"><div class="form-group"><label>Generation Mode</label><select id="adm-mode" onchange="toggleAdmissionMode()"><option value="auto" ${student && student.admMode === 'manual' ? '' : 'selected'}>Auto-Generate</option><option value="manual" ${student && student.admMode === 'manual' ? 'selected' : ''}>Manual Entry</option></select></div><div class="form-group"><label>Registration Date</label><input type="date" id="adm-date" value="${student ? student.enrollDate || new Date().toISOString().split('T')[0] : new Date().toISOString().split('T')[0]}" onchange="updateAdmissionPreview()"></div></div><div id="adm-auto-section"><div style="font-size:13px;margin-top:4px;">Format: <b>${initials}</b> / <span id="adm-preview-center">XXXX</span> / <span id="adm-preview-month">${defaultMonth}</span> - <span id="adm-preview-year">${defaultYear}</span> / <span id="adm-preview-seq">001</span></div><div style="font-size:18px;font-weight:700;color:var(--accent);margin-top:8px;" id="adm-full-preview">${initials}/XXXX/${defaultMonth}-${defaultYear}/001</div></div><div id="adm-manual-section" style="display:none;"><div class="form-group"><label>Manual Admission Number</label><input type="text" id="adm-manual-input" value="${student ? student.admissionNumber || '' : ''}" placeholder="Enter custom admission number"></div></div></div><div class="form-row"><div class="form-group"><label>Program</label><select id="student-program" onchange="onStudentProgramChange(this)"><option value="">Select Program...</option>${programs.map(p => `<option value="${p}" ${student && student.program === p ? 'selected' : ''}>${p}</option>`).join('')}${student && student.program && !programs.includes(student.program) ? `<option value="${student.program}" selected>${student.program}</option>` : ''}</select></div><div class="form-row"><div class="form-group"><label>Year</label><input type="number" id="student-year" value="${student ? student.year || 1 : 1}" min="1" max="3" oninput="var a=document.getElementById('student-year-auto');if(a)a.checked=false;"></div><div class="form-group"><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="student-year-auto" ${student && student.yearAuto !== false ? 'checked' : ''}> Auto-calculate from registration date (max Year 3)</label></div></div><div class="form-row"><div class="form-group"><label>Fee Amount</label><input type="number" id="student-fee" value="${student ? getCachedStudentFee(student) : 0}"></div><div class="form-group"><label>Installment Plan</label><select id="student-installment"><option value="">None</option><option value="2" ${student && student.installments == 2 ? 'selected' : ''}>2 Payments</option><option value="3" ${student && student.installments == 3 ? 'selected' : ''}>3 Payments</option><option value="4" ${student && student.installments == 4 ? 'selected' : ''}>4 Payments</option></select></div></div><div class="form-row"><div class="form-group"><label>Status</label><select id="student-status"><option value="active" ${student && student.status === 'active' ? 'selected' : ''}>Active</option><option value="inactive" ${student && student.status === 'inactive' ? 'selected' : ''}>Inactive</option><option value="graduated" ${student && student.status === 'graduated' ? 'selected' : ''}>Graduated</option><option value="suspended" ${student && student.status === 'suspended' ? 'selected' : ''}>Suspended</option><option value="dropped" ${student && student.status === 'dropped' ? 'selected' : ''}>Dropped</option></select></div></div><div class="form-group" style="margin-top:4px;"><label class="checkbox-label"><input type="checkbox" id="student-test-account" onchange="onTestAccountToggle()" ${student && student.testAccount ? 'checked' : ''}> 🧪 This is a <b>Test Account</b> (no real admission number, no login created)</label></div><div class="form-group"><label>Address</label><textarea id="student-address">${student ? student.address || '' : ''}</textarea></div><div class="form-group"><label>Emergency Contact</label><input type="text" id="student-emergency" value="${student ? student.emergency || '' : ''}"></div><div class="form-group"><label>Notes</label><textarea id="student-notes">${student ? student.notes || '' : ''}</textarea></div>`;
     showModal(isEdit ? 'Edit Student' : 'Add New Student', content, `<button class="btn btn-primary" onclick="saveStudent()">${isEdit ? 'Update' : 'Enroll'}</button>`);
     onStudentCenterChange();
     updateAdmissionPreview();
     loadCountryDropdown('student-country', student ? (student.country || '') : '');
 }
+let _faceApiLoadPromise = null;
+async function ensureFaceApiLoaded() {
+    if (window.faceapi && window.faceapi.nets && window.faceapi.nets.tinyFaceDetector && window.faceapi.nets.tinyFaceDetector.params) {
+        return window.faceapi;
+    }
+    if (_faceApiLoadPromise) return _faceApiLoadPromise;
+    _faceApiLoadPromise = (async () => {
+        if (!window.faceapi) {
+            await new Promise((resolve, reject) => {
+                const existing = document.querySelector('script[data-faceapi="1"]');
+                if (existing) {
+                    existing.addEventListener('load', resolve, { once: true });
+                    existing.addEventListener('error', () => reject(new Error('face-api load failed')), { once: true });
+                    return;
+                }
+                const s = document.createElement('script');
+                s.src = 'js/face-api.min.js';
+                s.async = true;
+                s.dataset.faceapi = '1';
+                s.onload = resolve;
+                s.onerror = () => reject(new Error('face-api load failed'));
+                document.head.appendChild(s);
+            });
+        }
+        if (!window.faceapi) throw new Error('face-api unavailable');
+        if (!window.faceapi.nets.tinyFaceDetector.params) {
+            await window.faceapi.nets.tinyFaceDetector.loadFromUri('js/face-models');
+        }
+        return window.faceapi;
+    })().catch(err => {
+        _faceApiLoadPromise = null; // allow retry
+        throw err;
+    });
+    return _faceApiLoadPromise;
+}
+async function _detectFaceInPhoto(img) {
+    try {
+        const api = await ensureFaceApiLoaded();
+        const options = new api.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.35 });
+        // detectSingleFace is enough for a passport/selfie
+        const detection = await api.detectSingleFace(img, options);
+        if (!detection) return { ok: false, reason: 'No clear face detected. Please use a front-facing selfie/passport photo with your face clearly visible.' };
+        const score = detection.score || 0;
+        const box = detection.box || {};
+        const w = img.naturalWidth || img.width || 1;
+        const h = img.naturalHeight || img.height || 1;
+        const faceW = box.width || 0;
+        const faceH = box.height || 0;
+        const faceAreaRatio = (faceW * faceH) / (w * h);
+        if (score < 0.45) return { ok: false, reason: 'Face is not clear enough. Please retake/upload a clearer front-facing photo with good lighting.' };
+        if (faceAreaRatio < 0.03) return { ok: false, reason: 'Face is too small in the photo. Please use a closer, clear passport/selfie photo.' };
+        return { ok: true, reason: '', score, faceAreaRatio };
+    } catch (e) {
+        // Fallback: don't block registration if face model can't load; basic clarity checks still apply.
+        console.warn('Face detection unavailable, using basic clarity check only:', e);
+        return { ok: true, reason: '', fallback: true };
+    }
+}
+function _assessPhotoClarity(img) {
+    try {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (w < 160 || h < 160) return { ok: false, reason: 'Photo is too small. Use a clear selfie/passport photo (at least 160x160).' };
+        const canvas = document.createElement('canvas');
+        const size = 64;
+        canvas.width = size; canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return { ok: true, reason: '' };
+        ctx.drawImage(img, 0, 0, size, size);
+        const data = ctx.getImageData(0, 0, size, size).data;
+        let sum = 0, sumSq = 0, n = 0;
+        for (let i = 0; i < data.length; i += 4) {
+            const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+            sum += lum; sumSq += lum * lum; n++;
+        }
+        const mean = sum / n;
+        const variance = (sumSq / n) - (mean * mean);
+        const stdDev = Math.sqrt(Math.max(0, variance));
+        if (mean < 20) return { ok: false, reason: 'Photo is too dark. Please take a clearly visible, well-lit selfie.' };
+        if (mean > 250 && stdDev < 8) return { ok: false, reason: 'Photo looks blank/washed out. Please use a clear selfie with your face visible.' };
+        if (stdDev < 8) return { ok: false, reason: 'Photo looks unclear or blank. Please upload a clear passport/selfie photo with your face visible.' };
+        return { ok: true, reason: '' };
+    } catch (e) {
+        // If canvas check fails (e.g. browser restriction), don't block upload.
+        return { ok: true, reason: '' };
+    }
+}
 function previewStudentPhoto(event) {
     const file = event.target.files[0];
     if (!file) return;
-    if (file.size > 500 * 1024) { showToast('Photo too large (max 500KB)', { type: 'danger' }); event.target.value = ''; return; }
+    const statusEl = document.getElementById('student-photo-status');
+    if (file.size > 500 * 1024) {
+        showToast('Photo too large (max 500KB)', { type: 'danger' });
+        event.target.value = '';
+        if (statusEl) { statusEl.style.color = 'var(--danger)'; statusEl.textContent = 'Photo too large (max 500KB).'; }
+        return;
+    }
+    if (!file.type || !file.type.startsWith('image/')) {
+        showToast('Please select a valid image file (JPEG or PNG).', { type: 'danger' });
+        event.target.value = '';
+        if (statusEl) { statusEl.style.color = 'var(--danger)'; statusEl.textContent = 'Invalid image file.'; }
+        return;
+    }
     const reader = new FileReader();
     reader.onload = function(e) {
-        const preview = document.getElementById('student-photo-preview');
-        preview.innerHTML = `<img src="${e.target.result}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;">`;
+        const img = new Image();
+        img.onload = async function() {
+            const preview = document.getElementById('student-photo-preview');
+            const basic = _assessPhotoClarity(img);
+            if (!basic.ok) {
+                const existingImg = preview ? preview.querySelector('img') : null;
+                if (!existingImg) { if (preview) preview.innerHTML = '📷'; }
+                event.target.value = '';
+                if (statusEl) { statusEl.style.color = 'var(--danger)'; statusEl.textContent = basic.reason; }
+                showToast(basic.reason, { type: 'danger' });
+                return;
+            }
+            if (statusEl) { statusEl.style.color = 'var(--text-muted)'; statusEl.textContent = 'Checking face visibility...'; }
+            const faceCheck = await _detectFaceInPhoto(img);
+            if (!faceCheck.ok) {
+                const existingImg = preview ? preview.querySelector('img') : null;
+                if (!existingImg) { if (preview) preview.innerHTML = '📷'; }
+                event.target.value = '';
+                if (statusEl) { statusEl.style.color = 'var(--danger)'; statusEl.textContent = faceCheck.reason; }
+                showToast(faceCheck.reason, { type: 'danger' });
+                return;
+            }
+            if (preview) preview.innerHTML = `<img src="${e.target.result}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;">`;
+            if (statusEl) {
+                statusEl.style.color = 'var(--success)';
+                statusEl.textContent = faceCheck.fallback
+                    ? 'Photo looks clear (basic check). Face visibility could not be auto-verified.'
+                    : 'Face detected. Photo looks clear.';
+            }
+        };
+        img.onerror = function() {
+            event.target.value = '';
+            if (statusEl) { statusEl.style.color = 'var(--danger)'; statusEl.textContent = 'Could not read image. Please try another photo.'; }
+            showToast('Could not read image. Please try another photo.', { type: 'danger' });
+        };
+        img.src = e.target.result;
     };
     reader.readAsDataURL(file);
 }
@@ -6158,6 +6291,11 @@ async function saveStudent() {
     const photoPreview = document.getElementById('student-photo-preview');
     const photoImg = photoPreview ? photoPreview.querySelector('img') : null;
     const photo = photoImg ? photoImg.src : (existingRecord ? existingRecord.photo || '' : '');
+    if (!photo) {
+        const statusEl = document.getElementById('student-photo-status');
+        if (statusEl) { statusEl.style.color = 'var(--danger)'; statusEl.textContent = 'Passport photo is required.'; }
+        return showToast('Passport photo (selfie) is required. Please take or upload a clear face photo before saving.', { type: 'danger' });
+    }
     const student = {
         id,
         admissionNumber,
@@ -16378,7 +16516,7 @@ async function viewCertificate(certId) {
         let url = await resolvePdfBlobUrl(cert);
         if (url) {
             const body = revokedBlock + metaBar + `<iframe src="${url}" style="width:100%;height:68vh;border:1px solid var(--border);border-radius:6px;"></iframe>`;
-            const footer = `<button class="btn btn-outline" onclick="downloadCertificate('${cert.id}')">⬇️ Download</button><button class="btn btn-primary" onclick="printPdfBlob('${url}')">🖨️ Print</button>`;
+            const footer = `<button class="btn btn-outline" onclick="downloadCertificate('${cert.id}')">⬇️ Download</button><button class="btn btn-primary" onclick="printPdfBlob('${url}')">🖨️ Print</button><button class="btn btn-success" onclick="window.open('${url}', '_blank')">👁️ Preview</button>`;
             showModal(`${kind} — ${who}`, body, footer);
             return;
         }
