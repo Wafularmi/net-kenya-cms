@@ -12709,7 +12709,7 @@ async function _generateTranscriptBody() {
     const chapel = await dbGetAll('chapel');
     const attendance = await dbGetAll('attendance');
     const centers = await getCenters();
-    const branding = await dbGet('settings', 'branding');
+    const branding = (await dbGet('settings', 'branding')) || {};
     const academic = await dbGet('settings', 'academic');
     // The printed scale table and every letter on the document come from the
     // scale the institution selected.
@@ -12736,7 +12736,7 @@ async function _generateTranscriptBody() {
     const generatedTime = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
     const cgpa = results.cgpa;
     const html = buildProfessionalTranscript({
-        student, courses, branding: { schoolName, tagline, initials, logo, accentColor, sig_registrar: docType === 'official' ? getRoleSignature('Registrar', branding) : null, sig_dean: docType === 'official' ? getRoleSignature('Academic Dean', branding) : null, sig_director: docType === 'official' ? getRoleSignature('Director / Principal', branding) : null, college_stamp: branding.college_stamp, postalAddress: branding.postalAddress || '', city: branding.city || '', phone: branding.phone || '', email: branding.email || '', website: branding.website || '' },
+        student, courses, branding: { schoolName, tagline, initials, logo, accentColor, sig_registrar: docType === 'official' ? getRoleSignature('Registrar', branding) : null, sig_dean: docType === 'official' ? getRoleSignature('Academic Dean', branding) : null, sig_director: docType === 'official' ? getRoleSignature('Director / Principal', branding) : null, college_stamp: branding.college_stamp || branding.collegeStamp || null, postalAddress: branding.postalAddress || '', city: branding.city || '', phone: branding.phone || '', email: branding.email || '', website: branding.website || '' },
         docType, semester, year, grouping, docId, generatedDate, generatedTime, issueDate: issue.label, center, vCode,
         financial: { totalPaid, feeAmount: getCachedStudentFee(student) },
         academic: { chapel: studentChapel, attendancePct },
@@ -12760,7 +12760,8 @@ async function _generateTranscriptBody() {
 }
 function buildProfessionalTranscript(data) {
     const { student, grades, courses, branding, docType, semester, year, grouping = 'group', docId, vCode, generatedDate, generatedTime, issueDate, center, financial, academic, allGrades, academicSettings } = data;
-    const { schoolName, tagline, initials, logo, accentColor, sig_registrar, sig_dean, sig_director, postalAddress, city, phone, email, website, college_stamp } = branding;
+    const b = branding || {};
+    const { schoolName, tagline, initials, logo, accentColor, sig_registrar, sig_dean, sig_director, postalAddress, city, phone, email, website, college_stamp } = b;
     const addrParts = [];
     if (postalAddress || city) addrParts.push([postalAddress, city].filter(Boolean).join(', '));
     if (phone) addrParts.push('Tel: ' + phone);
@@ -13853,7 +13854,7 @@ async function generateFinalTranscript() {
     const attendance = await dbGetAll('attendance');
     const users = await dbGetAll('users');
     const allGrades = await dbGetAll('grades');
-    const branding = await dbGet('settings', 'branding');
+    const branding = (await dbGet('settings', 'branding')) || {};
     const academic = await dbGet('settings', 'academic');
     setGradeScale(academic && academic.grading ? academic.grading : 'standard');
     const centers = await getCenters();
@@ -16209,21 +16210,30 @@ async function generateCertificate() {
         docTitle = 'Official Transcript';
         // Parallel fetches: 7 round-trips collapse into 1.
         const [gradesAll, courses, payments, chapel, attendance, centers, academic] = await Promise.all([dbGetAll('grades'), dbGetAll('courses'), dbGetAll('payments'), dbGetAll('chapel'), dbGetAll('attendance'), getCenters(), dbGet('settings', 'academic')]);
-        const grades = gradesAll.filter(g => g.studentId === studentId);
-        const allGrades = grades;
-        const totalPaid = tuitionPaid(payments, studentId);
-        const studentChapel = chapel.filter(c => c.studentId === studentId && (c.status === 'present' || c.status === 'late')).length;
-        const studentAttendance = attendance.filter(a => a.studentId === studentId);
+        const allStudents = await dbGetAll('students').catch(() => []);
+        const samePerson = allStudents.filter(s => s && (
+            String(s.id) === String(studentId) ||
+            (student.admissionNumber && String(s.admissionNumber).trim() && String(s.admissionNumber).trim().toLowerCase() === String(student.admissionNumber).trim().toLowerCase()) ||
+            (student.email && String(s.email).trim() && String(s.email).trim().toLowerCase() === String(student.email).trim().toLowerCase()) ||
+            (student.phone && String(s.phone).trim() && String(s.phone).trim() === String(student.phone).trim())
+        ));
+        const studentIds = new Set([studentId, student.id, student.admissionNumber, student.phone, student.email, student.username, ...samePerson.flatMap(s => [s.id, s.studentId, s.admissionNumber, s.phone, s.email, s.username])].filter(v => v !== undefined && v !== null && String(v).trim() !== '').map(String));
+        const grades = gradesAll.filter(g => g && studentIds.has(String(g.studentId)));
+        const allGrades = gradesAll;
+        const totalPaid = (typeof tuitionPaidForIds === 'function') ? tuitionPaidForIds(payments, studentIds) : tuitionPaid(payments, studentId);
+        const studentChapel = chapel.filter(c => studentIds.has(String(c.studentId)) && (c.status === 'present' || c.status === 'late')).length;
+        const studentAttendance = attendance.filter(a => a && studentIds.has(String(a.studentId)));
         const attendedClasses = studentAttendance.filter(a => a.status === 'present' || a.status === 'late').length;
         const attendancePct = studentAttendance.length > 0 ? Math.round((attendedClasses / studentAttendance.length) * 100) : 0;
         const center = student.studyCenterId ? centers.find(c => c.id === student.studyCenterId) : null;
+        const safeBranding = branding || {};
         docId = 'TRX-' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).substr(2, 4).toUpperCase();
         html = `<div id="transcript-print-area">${buildProfessionalTranscript({
-            student, grades, courses, branding: { schoolName, tagline, initials: branding ? branding.initials : 'CM', logo: branding ? branding.logo : null, accentColor: branding ? branding.accentColor : '#f59e0b', sig_registrar: getRoleSignature('Registrar', branding), sig_dean: getRoleSignature('Academic Dean', branding), sig_director: getRoleSignature('Director / Principal', branding), postalAddress: branding ? branding.postalAddress : '', city: branding ? branding.city : '', phone: branding ? branding.phone : '', email: branding ? branding.email : '', website: branding ? branding.website : '' },
+            student, grades, courses, branding: { schoolName, tagline, initials: safeBranding.initials || initials || 'CM', logo: safeBranding.logo || null, accentColor: safeBranding.accentColor || '#f59e0b', sig_registrar: getRoleSignature('Registrar', safeBranding), sig_dean: getRoleSignature('Academic Dean', safeBranding), sig_director: getRoleSignature('Director / Principal', safeBranding), postalAddress: safeBranding.postalAddress || '', city: safeBranding.city || '', phone: safeBranding.phone || '', email: safeBranding.email || '', website: safeBranding.website || '', college_stamp: safeBranding.college_stamp || safeBranding.collegeStamp || null },
             docType: 'official', semester: 'all', year: student.academicYear || '', docId, vCode, generatedDate: today, generatedTime: '', issueDate: issue.label, center,
             financial: { totalPaid, feeAmount: getCachedStudentFee(student) },
             academic: { chapel: studentChapel, attendancePct },
-            allGrades, academicSettings
+            allGrades, academicSettings: academic || academicSettings, studentIds: Array.from(studentIds)
         })}</div>`;
     } else if (type === 'fee-statement') {
         docTitle = 'Fee Statement';
