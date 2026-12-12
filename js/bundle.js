@@ -8486,17 +8486,29 @@ function resolveStudentResults(allGrades, studentId, opts) {
             .filter(v => v !== undefined && v !== null && String(v).trim() !== '')
             .map(String)
     );
-    const mine = (allGrades || []).filter(g => {
-        if (!g || !isCourseLevelGrade(g)) return false;
-        const gid = g.studentId;
+    const matchesStudent = (g) => {
+        const gid = g && g.studentId;
         if (gid === undefined || gid === null || String(gid).trim() === '') return false;
         return idSet.size ? idSet.has(String(gid)) : String(gid) === String(studentId);
-    });
+    };
+    const mine = (allGrades || []).filter(g => g && isCourseLevelGrade(g) && matchesStudent(g));
+    const assessmentMine = (allGrades || []).filter(g => g && !isCourseLevelGrade(g) && matchesStudent(g) && g.courseId && (g.type || g.quizId || g.examId || g.submissionId || g.score !== undefined));
     const eligible = semester === 'all' ? mine : mine.filter(g => String(g.semester) === semester);
+    const eligibleAssessments = semester === 'all' ? assessmentMine : assessmentMine.filter(g => String(g.semester) === semester);
     // one authoritative record per course + semester
     const perCourseSem = new Map();
     eligible.forEach(g => {
         const key = g.courseId + '|' + (g.semester === undefined || g.semester === null ? '' : g.semester);
+        const cur = perCourseSem.get(key);
+        perCourseSem.set(key, cur ? pickAuthoritativeGrade(cur, g) : g);
+    });
+    // Fallback: include assessment/exam/quiz grade records when no course-level result exists.
+    // This ensures real assessment scores (visible in progress) are not missing from transcripts.
+    const hasCourseLevelForCourse = new Set(eligible.map(g => String(g.courseId)));
+    eligibleAssessments.forEach(g => {
+        const key = g.courseId + '|' + (g.semester === undefined || g.semester === null ? '' : g.semester);
+        if (perCourseSem.has(key)) return; // course-level result already exists for this course+semester
+        if (hasCourseLevelForCourse.has(String(g.courseId))) return; // keep course-level as result of record when present
         const cur = perCourseSem.get(key);
         perCourseSem.set(key, cur ? pickAuthoritativeGrade(cur, g) : g);
     });
@@ -8513,7 +8525,8 @@ function resolveStudentResults(allGrades, studentId, opts) {
     // emit the rows in the order the records appear in the store
     const rows = [];
     const seen = new Set();
-    eligible.forEach(g => {
+    const eligibleAll = eligible.concat(eligibleAssessments);
+    eligibleAll.forEach(g => {
         if (chosen.get(g.courseId) !== g) return;
         if (seen.has(g.courseId)) return;
         seen.add(g.courseId);
@@ -22654,7 +22667,10 @@ async function renderProgressContent(studentId, selectedCourse, data) {
         overallPassed += passedSubs.length;
         const lessonPct = courseLessons.length > 0 ? Math.round((coursePublishedLessons.length / courseLessons.length) * 100) : 0;
         const quizPct = courseQuizzes.length > 0 ? Math.round((Object.keys(bestScores).length / courseQuizzes.length) * 100) : 0;
-        const avgScore = Object.values(bestScores).length > 0 ? Math.round(Object.values(bestScores).reduce((a, b) => a + b, 0) / Object.values(bestScores).length) : null;
+        const gradeScores = courseGrades.map(g => Number(g.score)).filter(s => Number.isFinite(s));
+        const avgScore = Object.values(bestScores).length > 0
+            ? Math.round(Object.values(bestScores).reduce((a, b) => a + b, 0) / Object.values(bestScores).length)
+            : (gradeScores.length > 0 ? Math.round(gradeScores.reduce((a, b) => a + b, 0) / gradeScores.length) : null);
         courseProgressData.push({
             course,
             quizzes: courseQuizzes,
