@@ -8492,7 +8492,10 @@ function resolveStudentResults(allGrades, studentId, opts) {
         return idSet.size ? idSet.has(String(gid)) : String(gid) === String(studentId);
     };
     const mine = (allGrades || []).filter(g => g && isCourseLevelGrade(g) && matchesStudent(g));
-    const assessmentMine = (allGrades || []).filter(g => g && !isCourseLevelGrade(g) && matchesStudent(g) && g.courseId && (g.type || g.quizId || g.examId || g.submissionId || g.score !== undefined));
+    const assessmentMine = (allGrades || []).filter(g => g && !isCourseLevelGrade(g) && matchesStudent(g) && g.courseId && g.score !== undefined);
+    // Fallback captures any real assessment grade (exam/quiz/CAT/other) that has a
+    // course and a score, even if it was saved without a type/quizId/examId marker.
+    // This keeps progress-visible scores from being missing on transcripts.
     const eligible = semester === 'all' ? mine : mine.filter(g => String(g.semester) === semester);
     const eligibleAssessments = semester === 'all' ? assessmentMine : assessmentMine.filter(g => String(g.semester) === semester);
     // one authoritative record per course + semester
