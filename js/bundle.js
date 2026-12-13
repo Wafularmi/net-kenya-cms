@@ -13958,11 +13958,11 @@ async function generateFinalTranscript() {
     const website = branding ? branding.website || '' : '';
     const html = buildFinalTranscriptDocument({
         student, courseResults, schoolName, tagline, initials, logo, accentColor,
-        sig_registrar, sig_dean, sig_director, center, academic,
+        sig_registrar, sig_dean, sig_director, center, academic, branding,
         cgpa, classification, totalCredits, totalGPAPoints,
         docId, vCode, generatedDate, generatedTime, issueDate: issue.label, feeBalance,
         postalAddress, city, phone, email, website,
-        college_stamp: branding.college_stamp
+        college_stamp: branding.college_stamp || branding.collegeStamp || null
     });
     const courseHash = await sha256(courseResults.map(r => r.course.id + ':' + r.weightedScore + ':' + r.gradeInfo?.grade).join('|'));
     const verification = { docId, vCode, studentId, studentName: student.name, admission: student.admissionNumber || student.id, cgpa, classification: classification.label, totalCredits, generatedAt: new Date().toISOString(), issueDate: issue.iso, issueDateFormatted: issue.label, courseHash };
@@ -13980,7 +13980,8 @@ async function generateFinalTranscript() {
     }
 }
 function buildFinalTranscriptDocument(data) {
-    const { student, courseResults, schoolName, tagline, initials, logo, accentColor, sig_registrar, sig_dean, sig_director, center, academic, cgpa, classification, totalCredits, totalGPAPoints, docId, vCode, generatedDate, generatedTime, issueDate, feeBalance, postalAddress, city, phone, email, website, college_stamp } = data;
+    const { student, courseResults, schoolName, tagline, initials, logo, accentColor, sig_registrar, sig_dean, sig_director, center, academic, branding, cgpa, classification, totalCredits, totalGPAPoints, docId, vCode, generatedDate, generatedTime, issueDate, feeBalance, postalAddress, city, phone, email, website, college_stamp } = data;
+    const b = branding || {};
     const logoHTML = logo ? `<img src="${logo}" class="transcript-logo" alt="Logo">` : `<div class="transcript-logo-placeholder">${initials}</div>`;
     const classificationLabel = classification.label;
     const classificationClass = classification.cssClass;
@@ -14105,9 +14106,9 @@ function buildFinalTranscriptDocument(data) {
             </div>
             <div class="signatures-section">
                 <div class="signature-blocks">
-                    ${sig_registrar ? `<div class="signature-block"><div class="signature-img-box">${signatureImg('registrar', branding, 'transcript-sig-img', 'Registrar Signature', sig_registrar)}</div><div class="signature-line"></div><div class="signature-title">Registrar</div></div>` : ''}
-                    ${sig_dean ? `<div class="signature-block"><div class="signature-img-box">${signatureImg('dean', branding, 'transcript-sig-img', 'Dean Signature', sig_dean)}</div><div class="signature-line"></div><div class="signature-title">Academic Dean</div></div>` : ''}
-                    ${sig_director ? `<div class="signature-block"><div class="signature-img-box">${signatureImg('director', branding, 'transcript-sig-img', 'Director Signature', sig_director)}</div><div class="signature-line"></div><div class="signature-title">Director / Principal</div></div>` : ''}
+                    ${sig_registrar ? `<div class="signature-block"><div class="signature-img-box">${signatureImg('registrar', b, 'transcript-sig-img', 'Registrar Signature', sig_registrar)}</div><div class="signature-line"></div><div class="signature-title">Registrar</div></div>` : ''}
+                    ${sig_dean ? `<div class="signature-block"><div class="signature-img-box">${signatureImg('dean', b, 'transcript-sig-img', 'Dean Signature', sig_dean)}</div><div class="signature-line"></div><div class="signature-title">Academic Dean</div></div>` : ''}
+                    ${sig_director ? `<div class="signature-block"><div class="signature-img-box">${signatureImg('director', b, 'transcript-sig-img', 'Director Signature', sig_director)}</div><div class="signature-line"></div><div class="signature-title">Director / Principal</div></div>` : ''}
                 </div>
                 <div class="issue-date">
                     <div class="issue-date-rule"></div>
