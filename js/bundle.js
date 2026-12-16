@@ -20657,7 +20657,7 @@ async function renderQuizzes() {
                         ${lesson ? `<br><span style="font-size:11px;color:var(--text-muted);">Lesson: ${esc(locTitle(lesson).text)}</span>` : ''}
                         ${course ? `<br><span style="font-size:11px;color:var(--text-muted);">${course.name} (${course.code})</span>` : ''}</div>
                         <div style="text-align:right;">
-                            ${passed ? '<span class="badge badge-success">Passed</span>' : bestScore !== null ? `<span class="badge badge-${bestScore >= q.passMark ? 'success' : 'danger'}">${bestScore}%</span>` : '<span class="badge badge-info">Not attempted</span>'}
+                            ${passed ? '<span class="badge badge-success">Passed</span>' : bestScore !== null ? `<span class="badge badge-${bestScore >= (q.passMark != null ? Number(q.passMark) : 50) ? 'success' : 'danger'}">${bestScore}%</span>` : '<span class="badge badge-info">Not attempted</span>'}
                         </div>
                     </div>
                     <div style="display:flex;flex-wrap:wrap;gap:8px;font-size:11px;color:var(--text-muted);margin-bottom:8px;">
@@ -21957,7 +21957,8 @@ async function submitQuiz(quizId) {
     const essayResults = marked.essayResults;
     const totalScore = totalPoints > 0 ? Math.round((pointsEarned / totalPoints) * 100) : 0;
     const hasEssays = answers.some(a => a.type === 'essay');
-    const passed = totalScore >= quiz.passMark;
+    const passMark = quiz.passMark != null ? Number(quiz.passMark) : 50;
+    const passed = totalScore >= passMark;
     const grade = getGrade(totalScore).grade;
     // How many attempts has this learner already used? A failed read must
     // never cost them their paper, so it only ever lowers the count.
