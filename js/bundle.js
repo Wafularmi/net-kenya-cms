@@ -241,26 +241,47 @@ async function openDB() {
         return false;
     }
 }
+const _dbReadInFlight = new Map();
+function _dbReadAuthKey() {
+    try {
+        const h = (typeof getAuthHeaders === 'function' ? getAuthHeaders() : {}) || {};
+        return String(h.Authorization || h.authorization || '') + '|' + (typeof previewCountry === 'function' ? previewCountry() : '');
+    } catch (e) { return ''; }
+}
 async function dbGetAll(store) {
     const pv = (typeof previewCountry === 'function' ? previewCountry() : '');
-    const res = await fetch(`${API_BASE}/${encodeURIComponent(store)}${pv ? '?preview=' + encodeURIComponent(pv) : ''}`, { headers: getAuthHeaders() });
-    if (!res.ok) { noteAuthFailure(res); throw new Error(`dbGetAll ${store} failed: ${res.status}`); }
-    return res.json();
+    const key = 'all|' + store + '|' + pv + '|' + _dbReadAuthKey();
+    const existing = _dbReadInFlight.get(key);
+    if (existing) return existing;
+    const p = (async () => {
+        const res = await fetch(`${API_BASE}/${encodeURIComponent(store)}${pv ? '?preview=' + encodeURIComponent(pv) : ''}`, { headers: getAuthHeaders() });
+        if (!res.ok) { noteAuthFailure(res); throw new Error(`dbGetAll ${store} failed: ${res.status}`); }
+        return res.json();
+    })();
+    _dbReadInFlight.set(key, p);
+    try { return await p; } finally { if (_dbReadInFlight.get(key) === p) _dbReadInFlight.delete(key); }
 }
 async function dbGetBatch(stores) {
-    let lastErr;
-    for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-            const pvB = (typeof previewCountry === 'function' ? previewCountry() : '');
-            const res = await fetch(`${API_BASE}/batch?stores=${stores.map(encodeURIComponent).join(',')}${pvB ? '&preview=' + encodeURIComponent(pvB) : ''}`, { headers: getAuthHeaders() });
-            if (!res.ok) { noteAuthFailure(res); throw new Error('dbGetBatch failed: ' + res.status); }
-            return res.json();
-        } catch (e) {
-            lastErr = e;
-            if (attempt < 2) await new Promise(r => setTimeout(r, 400 * (attempt + 1)));
+    const pvB = (typeof previewCountry === 'function' ? previewCountry() : '');
+    const key = 'batch|' + stores.join(',') + '|' + pvB + '|' + _dbReadAuthKey();
+    const existing = _dbReadInFlight.get(key);
+    if (existing) return existing;
+    const p = (async () => {
+        let lastErr;
+        for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+                const res = await fetch(`${API_BASE}/batch?stores=${stores.map(encodeURIComponent).join(',')}${pvB ? '&preview=' + encodeURIComponent(pvB) : ''}`, { headers: getAuthHeaders() });
+                if (!res.ok) { noteAuthFailure(res); throw new Error('dbGetBatch failed: ' + res.status); }
+                return await res.json();
+            } catch (e) {
+                lastErr = e;
+                if (attempt < 2) await new Promise(r => setTimeout(r, 400 * (attempt + 1)));
+            }
         }
-    }
-    throw lastErr || new Error('dbGetBatch failed');
+        throw lastErr || new Error('dbGetBatch failed');
+    })();
+    _dbReadInFlight.set(key, p);
+    try { return await p; } finally { if (_dbReadInFlight.get(key) === p) _dbReadInFlight.delete(key); }
 }
 async function dbGet(store, key, opts) {
     const pvOne = (typeof previewCountry === 'function' ? previewCountry() : '');
@@ -268,10 +289,17 @@ async function dbGet(store, key, opts) {
     if (pvOne) qs.push('preview=' + encodeURIComponent(pvOne));
     if (opts && opts.query) qs.push(String(opts.query));
     const q = qs.length ? '?' + qs.join('&') : '';
-    const res = await fetch(`${API_BASE}/${encodeURIComponent(store)}/${encodeURIComponent(String(key))}${q}`, { headers: getAuthHeaders() });
-    if (res.status === 404) return null;
-    if (!res.ok) { noteAuthFailure(res); throw new Error(`dbGet ${store}:${key} failed: ${res.status}`); }
-    return res.json();
+    const inflightKey = 'one|' + store + '|' + key + '|' + q + '|' + _dbReadAuthKey();
+    const existing = _dbReadInFlight.get(inflightKey);
+    if (existing) return existing;
+    const p = (async () => {
+        const res = await fetch(`${API_BASE}/${encodeURIComponent(store)}/${encodeURIComponent(String(key))}${q}`, { headers: getAuthHeaders() });
+        if (res.status === 404) return null;
+        if (!res.ok) { noteAuthFailure(res); throw new Error(`dbGet ${store}:${key} failed: ${res.status}`); }
+        return res.json();
+    })();
+    _dbReadInFlight.set(inflightKey, p);
+    try { return await p; } finally { if (_dbReadInFlight.get(inflightKey) === p) _dbReadInFlight.delete(inflightKey); }
 }
 // ---- A request that survives a weak or busy connection -------------------
 // Low bandwidth and heavy traffic both show up as a dropped or slow request.
@@ -2770,12 +2798,11 @@ async function renderAnnouncementsList() {
     const el = document.getElementById('announcements-list');
     if (!el) return;
     try {
-        const [anns, regions, centers] = await Promise.all([dbGetAll('announcements').catch(()=>[]), dbGetAll('regions').catch(()=>[]), dbGetAll('studyCenters').catch(()=>[])]);
-        const list = (anns || []).sort((a,b)=> String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
+        const [anns, regions, centers, exams] = await Promise.all([dbGetAll('announcements').catch(()=>[]), dbGetAll('regions').catch(()=>[]), dbGetAll('studyCenters').catch(()=>[]), dbGetAll('exams').catch(()=>[])]);
+        const list = (anns || []).slice().sort((a,b)=> String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
         if (!list.length) { el.innerHTML = '<div style="color:var(--text-muted);">No announcements yet.</div>'; return; }
         const rMap = {}; (regions||[]).forEach(r=>rMap[String(r.id)]=r.name||r.id);
         const cMap = {}; (centers||[]).forEach(c=>cMap[String(c.id)]=c.name||c.id);
-        let exams=[]; try { exams = await dbGetAll('exams').catch(()=>[]); } catch(e){}
         const eMap = {}; (exams||[]).forEach(e=>eMap[String(e.id)]= (e.title||e.code||e.id));
         el.innerHTML = '<div style="display:flex;flex-direction:column;gap:8px;">' + list.map(a => {
             const scope = a.scope === 'region' ? `Region: ${_annEsc(rMap[String(a.scopeId)]||a.scopeId||'')}` : a.scope === 'studyCenter' ? `Study center: ${_annEsc(cMap[String(a.scopeId)]||a.scopeId||'')}` : 'All students';
@@ -26542,9 +26569,11 @@ async function saveCoordinatorAccess() {
 }
 let _docGenFlagsCache = null;
 async function loadDocGenFlags() {
-    const rec = await dbGet('settings', 'documentGenFlags').catch(() => null);
+    const [rec, countries] = await Promise.all([
+        dbGet('settings', 'documentGenFlags').catch(() => null),
+        fetchCountries().catch(() => [])
+    ]);
     _docGenFlagsCache = (rec && rec.value && typeof rec.value === 'object') ? rec.value : (rec && typeof rec === 'object' ? rec : null);
-    const countries = await fetchCountries().catch(() => []);
     const container = document.getElementById('docgen-flags-container');
     if (!container) return;
     if (!countries.length) {
@@ -28047,8 +28076,11 @@ async function migrateIndexedDB() {
     }
 }
 async function renderStudyCenters() {
-    const centers = await getCenters();
-    const branding = await dbGet('settings', 'branding');
+    const [centers, branding, regions] = await Promise.all([
+        getCenters(),
+        _brandingCache ? Promise.resolve(_brandingCache) : dbGet('settings', 'branding', { query: 'light=1' }).catch(() => null),
+        dbGetAll('regions').catch(() => [])
+    ]);
     const instituteCode = admissionInstituteCode(branding);
     const my = admissionMonthYear();
     const filter = document.getElementById('student-filter-campus');
@@ -28057,7 +28089,7 @@ async function renderStudyCenters() {
     if (filter) filter.innerHTML = '<option value="">All Centers</option>' + options;
     if (hostelFilter) hostelFilter.innerHTML = '<option value="">All Hostels</option>' + centers.map(c => `<option value="${c.id}">${c.name} Hostels</option>`).join('');
     const regionMap = {};
-    (await dbGetAll('regions').catch(() => [])).forEach(r => regionMap[r.id] = r.name);
+    (regions || []).forEach(r => regionMap[r.id] = r.name);
     document.getElementById('campuses-list').innerHTML = centers.length ? centers.map(c => {
         const admPreview = `${instituteCode}/${c.code}/${my.month}-${my.year}/001`;
         return `<div class="event-item" style="flex-direction:column;align-items:flex-start;gap:4px;"><div style="display:flex;justify-content:space-between;width:100%;"><span><b>${c.name}</b> <span class="badge badge-info">${c.code}</span>${c.country ? `<span class="badge badge-info">${escapeHtml(c.country)}</span>` : ''}${c.regionId && regionMap[c.regionId] ? `<span class="badge badge-warning">${regionMap[c.regionId]}</span>` : ''}</span><button class="btn btn-primary btn-sm" onclick="showCenterDetail('${c.id}')">🔍 Open</button> <button class="btn btn-outline btn-sm" onclick="editStudyCenter('${c.id}')">Edit</button> <button class="btn btn-danger btn-sm" onclick="deleteStudyCenter('${c.id}')">Del</button></div><span style="font-size:11px;color:var(--text-muted);">${c.address || '--'}</span><span style="font-size:11px;color:var(--accent);">Admission format: ${admPreview}</span></div>`;
@@ -28209,9 +28241,10 @@ function isPrimaryAdminUsername(username) {
     return String(username || '').trim().toLowerCase() === 'admin';
 }
 async function renderUsers() {
-    const users = await dbGetAll('users');
+    const [users, students] = await Promise.all([dbGetAll('users'), dbGetAll('students')]);
     const auditFilter = document.getElementById('audit-user');
-    const students = await dbGetAll('students');
+    const studentById = new Map();
+    for (const s of students) { if (s && s.id && !studentById.has(s.id)) studentById.set(s.id, s); }
     const searchEl = document.getElementById('users-search');
     const q = searchEl ? searchEl.value.toLowerCase().trim() : '';
     const filtered = q ? users.filter(u =>
@@ -28237,7 +28270,7 @@ async function renderUsers() {
         let statusBadge = `<span class="badge badge-${getRoleColor(u.role)}">${u.role}</span>`;
         let extraInfo = '';
         if (u.role === 'student') {
-            const student = students.find(s => s.id === u.studentId || s.id === u.username);
+            const student = studentById.get(u.studentId) || studentById.get(u.username);
             if (u.lastLogin) {
                 const days = countWorkingDays(u.lastLogin, new Date());
                 const color = days >= 20 ? 'var(--danger)' : days >= 10 ? 'var(--warning)' : 'var(--text-muted)';
@@ -30030,12 +30063,35 @@ async function showCenterDetail(centerId) {
 }
 
 async function renderRegions() {
-    const regions = await dbGetAll('regions');
-    const centers = await getCenters();
-    const users = await dbGetAll('users').catch(() => []);
-    const students = await dbGetAll('students');
-    let countryNames = [];
-    try { countryNames = (await fetchCountries()).map(c => c && c.name).filter(Boolean); } catch {}
+    const [regions, centers, users, students, countries] = await Promise.all([
+        dbGetAll('regions'),
+        getCenters(),
+        dbGetAll('users').catch(() => []),
+        dbGetAll('students'),
+        fetchCountries().catch(() => [])
+    ]);
+    const countryNames = (countries || []).map(c => c && c.name).filter(Boolean);
+    const centerCountByRegion = new Map();
+    const centerRegionById = new Map();
+    for (const c of (centers || [])) {
+        if (!c) continue;
+        centerCountByRegion.set(c.regionId, (centerCountByRegion.get(c.regionId) || 0) + 1);
+        centerRegionById.set(c.id, c.regionId);
+    }
+    const coordinatorsByRegion = new Map();
+    for (const u of (users || [])) {
+        if (!u || u.role !== 'coordinator') continue;
+        const arr = coordinatorsByRegion.get(u.regionId);
+        if (arr) arr.push(u); else coordinatorsByRegion.set(u.regionId, [u]);
+    }
+    const activeStudentsByRegion = new Map();
+    for (const s of (students || [])) {
+        if (!s || s.status !== 'active') continue;
+        const cid = s.studyCenterId || s.campus;
+        if (!centerRegionById.has(cid)) continue;
+        const rid = centerRegionById.get(cid);
+        activeStudentsByRegion.set(rid, (activeStudentsByRegion.get(rid) || 0) + 1);
+    }
     const scope = viewerScope();
     const visibleRegions = (scope.country && (scope.isCoord || (isAdminPrivileged(scope) && scope.previewing)))
         ? regions.filter(r => !r.country || r.country === scope.country)
@@ -30052,16 +30108,16 @@ async function renderRegions() {
 ${!scope.isCoord ? `<button class="btn btn-success btn-sm" onclick="showRegionForm()">➕ Add Region</button>` : ''}</div>
 <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px;">
 ${countryBlock.map(r => {
-        const regionCenters = centers.filter(c => c.regionId === r.id);
-        const coordinators = users.filter(u => u.role === 'coordinator' && u.regionId === r.id);
-        const activeStudents = students.filter(s => s.status === 'active' && regionCenters.some(c => (s.studyCenterId || s.campus) === c.id));
-        return `<div class="event-item" style="flex-direction:column;align-items:flex-start;gap:4px;background:var(--bg-input);border:1px solid var(--border);border-radius:10px;">${k ? `<div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:var(--accent);">${escapeHtml(k)}</div>` : ''}<div style="font-size:14px;font-weight:700;color:var(--text-strong);">${escapeHtml(r.name)}</div><div style="display:flex;gap:12px;font-size:11px;color:var(--text-muted);"><span>📚 ${regionCenters.length} center${regionCenters.length !== 1 ? 's' : ''}</span><span>👤 ${coordinators.length} coordinator${coordinators.length !== 1 ? 's' : ''}</span><span>🎓 ${activeStudents.length} student${activeStudents.length !== 1 ? 's' : ''}</span></div><div style="display:flex;gap:4px;margin-top:2px;"><button class="btn btn-primary btn-sm" onclick="showRegionDetail('${r.id}')">🔍 Drill Down</button><button class="btn btn-outline btn-sm" onclick="manageRegionCenters('${r.id}')">📚 Centers</button>${!scope.isCoord ? `<button class="btn btn-outline btn-sm" onclick="editRegion('${r.id}')">Edit</button><button class="btn btn-danger btn-sm" onclick="deleteRegion('${r.id}')">Del</button>` : ''}</div>${coordinators.length && canManageUsers ? `<div style="font-size:11px;color:var(--accent);margin-top:2px;">Coordinator${coordinators.length > 1 ? 's' : ''}: ${coordinators.map(u => `<span style="display:inline-flex;align-items:center;gap:4px;background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:1px 8px;margin:2px 4px 2px 0;">${esc(u.name || u.username)}<button class="btn btn-outline btn-sm" style="padding:0 5px;font-size:9px;margin-left:2px;" onclick="transferCoordinator('${u.username}')">🔄 Transfer</button></span>`).join('')}</div>` : ''}${canManageUsers ? `<div style="margin-top:4px;"><button class="btn btn-success btn-sm" onclick="showCoordinatorForm('${r.id}')">➕ Register Coordinator</button></div>` : ''}</div>`;
+        const regionCenterCount = centerCountByRegion.get(r.id) || 0;
+        const coordinators = coordinatorsByRegion.get(r.id) || [];
+        const activeStudentCount = activeStudentsByRegion.get(r.id) || 0;
+        return `<div class="event-item" style="flex-direction:column;align-items:flex-start;gap:4px;background:var(--bg-input);border:1px solid var(--border);border-radius:10px;">${k ? `<div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:var(--accent);">${escapeHtml(k)}</div>` : ''}<div style="font-size:14px;font-weight:700;color:var(--text-strong);">${escapeHtml(r.name)}</div><div style="display:flex;gap:12px;font-size:11px;color:var(--text-muted);"><span>📚 ${regionCenterCount} center${regionCenterCount !== 1 ? 's' : ''}</span><span>👤 ${coordinators.length} coordinator${coordinators.length !== 1 ? 's' : ''}</span><span>🎓 ${activeStudentCount} student${activeStudentCount !== 1 ? 's' : ''}</span></div><div style="display:flex;gap:4px;margin-top:2px;"><button class="btn btn-primary btn-sm" onclick="showRegionDetail('${r.id}')">🔍 Drill Down</button><button class="btn btn-outline btn-sm" onclick="manageRegionCenters('${r.id}')">📚 Centers</button>${!scope.isCoord ? `<button class="btn btn-outline btn-sm" onclick="editRegion('${r.id}')">Edit</button><button class="btn btn-danger btn-sm" onclick="deleteRegion('${r.id}')">Del</button>` : ''}</div>${coordinators.length && canManageUsers ? `<div style="font-size:11px;color:var(--accent);margin-top:2px;">Coordinator${coordinators.length > 1 ? 's' : ''}: ${coordinators.map(u => `<span style="display:inline-flex;align-items:center;gap:4px;background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:1px 8px;margin:2px 4px 2px 0;">${esc(u.name || u.username)}<button class="btn btn-outline btn-sm" style="padding:0 5px;font-size:9px;margin-left:2px;" onclick="transferCoordinator('${u.username}')">🔄 Transfer</button></span>`).join('')}</div>` : ''}${canManageUsers ? `<div style="margin-top:4px;"><button class="btn btn-success btn-sm" onclick="showCoordinatorForm('${r.id}')">➕ Register Coordinator</button></div>` : ''}</div>`;
     }).join('')}</div></div>`;
     }).join('') : '<div style="color:var(--text-muted);font-size:12px;text-align:center;padding:10px;">No regions added</div>';
     const settingsList = document.getElementById('regions-list');
     if (settingsList) settingsList.innerHTML = regions.length ? orderedKeys.map(k => {
         const block = groups[k];
-        return `<div style="margin-bottom:10px;"><div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:${k ? 'var(--accent)' : 'var(--text-muted)'};margin-bottom:4px;">${k ? '🇺🇳 ' + escapeHtml(k) : '🌐 Unassigned'}</div>${block.map(r => `<div class="event-item" style="flex-direction:column;align-items:flex-start;gap:2px;border-left:2px solid var(--border);"><div style="display:flex;justify-content:space-between;width:100%;"><span><b>${r.name}</b> <span class="badge badge-info">${(centers.filter(c => c.regionId === r.id).length)} centers</span></span><button class="btn btn-outline btn-sm" onclick="editRegion('${r.id}')">Edit</button></div></div>`).join('')}</div>`;
+        return `<div style="margin-bottom:10px;"><div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:${k ? 'var(--accent)' : 'var(--text-muted)'};margin-bottom:4px;">${k ? '🇺🇳 ' + escapeHtml(k) : '🌐 Unassigned'}</div>${block.map(r => `<div class="event-item" style="flex-direction:column;align-items:flex-start;gap:2px;border-left:2px solid var(--border);"><div style="display:flex;justify-content:space-between;width:100%;"><span><b>${r.name}</b> <span class="badge badge-info">${(centerCountByRegion.get(r.id) || 0)} centers</span></span><button class="btn btn-outline btn-sm" onclick="editRegion('${r.id}')">Edit</button></div></div>`).join('')}</div>`;
     }).join('') : '<div style="color:var(--text-muted);font-size:11px;">No regions</div>';
 }
 
@@ -30112,13 +30168,19 @@ async function deleteRegion(id) {
     await dbDelete('regions', id); await renderRegions(); showToast('Region deleted'); logAudit('deleted', 'region', { id });
 }
 
+let _countriesInFlight = null;
 async function fetchCountries() {
-    const res = await fetch('/api/countries', { headers: (typeof getAuthHeaders === 'function' ? getAuthHeaders() : {}) });
-    if (!res.ok) throw new Error('Failed to load countries: ' + res.status);
-    const data = await res.json();
-    const list = Array.isArray(data.countries) ? data.countries : [];
-    try { window._countriesCache = list; } catch {}
-    return list;
+    if (_countriesInFlight) return _countriesInFlight;
+    const p = (async () => {
+        const res = await fetch('/api/countries', { headers: (typeof getAuthHeaders === 'function' ? getAuthHeaders() : {}) });
+        if (!res.ok) throw new Error('Failed to load countries: ' + res.status);
+        const data = await res.json();
+        const list = Array.isArray(data.countries) ? data.countries : [];
+        try { window._countriesCache = list; } catch {}
+        return list;
+    })();
+    _countriesInFlight = p;
+    try { return await p; } finally { if (_countriesInFlight === p) _countriesInFlight = null; }
 }
 async function renderCountries() {
     const box = document.getElementById('countries-list');
@@ -32221,12 +32283,19 @@ async function loadProgramSlotsSettings() {
     try {
         const list = document.getElementById('program-slots-list');
         if (!list) return;
-        const [programs, centers, students] = await Promise.all([getProgramsList(), getCenters(), dbGetAll('students').catch(() => [])]);
-        const slots = await getProgramSlots();
+        const [programs, centers, students, slots] = await Promise.all([getProgramsList(), getCenters(), dbGetAll('students').catch(() => []), getProgramSlots()]);
         const centerList = (centers && centers.length) ? centers : [{ id: '', name: 'Main Campus' }];
         if (!programs || programs.length === 0) {
             list.innerHTML = '<div style="color:var(--text-muted);font-size:11px;">No programs found.</div>';
             return;
+        }
+        const usedByProgramCenter = new Map();
+        for (const s of (students || [])) {
+            if (!s) continue;
+            const st = s.status;
+            if (!(st === 'active' || st === 'admitted' || st === 'enrolled' || !st)) continue;
+            const key = (s.program || '') + '\u0000' + (s.studyCenterId || '');
+            usedByProgramCenter.set(key, (usedByProgramCenter.get(key) || 0) + 1);
         }
         let html = '';
         programs.forEach(p => {
@@ -32234,16 +32303,7 @@ async function loadProgramSlotsSettings() {
                 const key = c.id ? (p + '||' + c.id) : p;
                 const st = slots[key] || slots[p] || { total: 0, available: true };
                 const total = parseInt(st.total) || 0;
-                let used = 0;
-                (students || []).forEach(s => {
-                    if (!s) return;
-                    const sProg = s.program || '';
-                    const sCenter = s.studyCenterId || '';
-                    if (sProg === p && sCenter === (c.id || '')) {
-                        if (s.status === 'active' || s.status === 'admitted' || s.status === 'enrolled') used++;
-                        else if (!s.status) used++;
-                    }
-                });
+                const used = usedByProgramCenter.get(p + '\u0000' + (c.id || '')) || 0;
                 const remaining = total > 0 ? Math.max(0, total - used) : 0;
                 const full = total > 0 ? (remaining <= 0) : !(st.available);
                 html += '<div class="program-slot-row" data-program="' + escapeHtml(p) + '" data-center="' + escapeHtml(c.id || '') + '" style="display:flex;flex-direction:column;gap:6px;padding:8px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:6px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><div style="font-weight:600;font-size:12px;">' + escapeHtml(p) + (c.name ? ' • ' + escapeHtml(c.name) : '') + '</div><span style="font-size:10px;padding:2px 6px;border-radius:4px;background:' + (full?'var(--danger)':'var(--success)') + ';color:#fff;">' + (full?'Slots Full':'Available') + '</span></div><div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;font-size:11px;"><label style="display:flex;gap:4px;align-items:center;">Total <input type="number" class="prog-total" value="' + total + '" min="0" style="width:70px;padding:4px 6px;"></label><div>Used: <b>' + used + '</b></div><div>Remaining: <b>' + remaining + '</b></div><label style="display:flex;gap:4px;align-items:center;"><input type="checkbox" class="prog-available" ' + ((st.available !== false) ? 'checked' : '') + '> Available</label></div></div>';
