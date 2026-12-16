@@ -2,6 +2,12 @@ let studentHubCache = null;
 let _hubActiveTab = 'overview';
 let _hubModalOpen = false;
 let _hubRenderedTabs = {};
+let _hubRefreshPending = new Set();
+let _hubRefreshTimer = null;
+let _hubRefreshInFlight = false;
+let _hubRefreshAgain = false;
+let _hubRefreshFailures = 0;
+let _hubLiveListenersBound = false;
 const _hubValidTabs = ['overview', 'courses', 'exams', 'quizzes', 'notes', 'live', 'discussions', 'media', 'music'];
 function _hubRememberActiveTab(tab) {
     try {
@@ -4098,11 +4104,90 @@ let _hubPollInterval = null;
 let _hubTimestampInterval = null;
 let _hubLastUpdate = Date.now();
 let _hubRenderDebounce = null;
-const _hubRelevantStores = ['notes','lessons','courses','enrollments','exams','examRegistrations','quizzes','submissions','students','payments','attendance','grades','retakeRequests','meetings','events','seating','courseCompletions','lessonCompletions','alumniEnrollments'];
+const _hubRelevantStores = ['notes','lessons','courses','enrollments','alumniEnrollments','exams','examRegistrations','quizzes','quizRegistrations','submissions','students','alumni','payments','attendance','grades','retakeRequests','meetings','waivers','events','seating','courseCompletions','lessonCompletions','feeAgreements','studyCenters'];
 
 function _hubIsActive() {
     const el = document.getElementById('screen-student-hub');
     return el && el.classList.contains('active') && !document.hidden;
+}
+
+// Targeted, debounced refresh for live updates. Instead of wiping the whole Hub
+// cache and re-fetching every store on each event (or every 30 seconds), only
+// the store(s) that actually changed are fetched and merged in place.
+function _hubQueueStoreRefresh(stores) {
+    if (!studentHubCache) {
+        if (_hubIsActive()) _hubDebouncedRender();
+        return;
+    }
+    const list = (Array.isArray(stores) ? stores : [stores]).filter(s => _hubRelevantStores.includes(s));
+    if (!list.length) return;
+    list.forEach(s => _hubRefreshPending.add(s));
+    if (_hubRefreshTimer || _hubRefreshInFlight) return;
+    _hubRefreshTimer = setTimeout(() => { _hubRefreshTimer = null; _hubRunStoreRefresh(); }, 250);
+}
+async function _hubRunStoreRefresh() {
+    if (_hubRefreshInFlight) { _hubRefreshAgain = true; return; }
+    if (!_hubRefreshPending.size) return;
+    if (!studentHubCache) {
+        _hubRefreshPending.clear();
+        if (_hubIsActive()) _hubDebouncedRender();
+        return;
+    }
+    const stores = Array.from(_hubRefreshPending);
+    _hubRefreshPending.clear();
+    _hubRefreshInFlight = true;
+    try {
+        const notesFull = stores.includes('notes') && !!studentHubCache._hubNotesFull;
+        const batchStores = stores.filter(s => !(s === 'notes' && notesFull));
+        const patch = {};
+        if (batchStores.length) {
+            const batch = await dbGetBatch(batchStores);
+            if (batch && typeof batch === 'object') {
+                Object.keys(batch).forEach(k => {
+                    if ((k === '_hubNotesFull' || batchStores.includes(k)) && batch[k] !== undefined) patch[k] = batch[k];
+                });
+            }
+        }
+        if (notesFull) {
+            try {
+                const fullNotes = await dbGetAll('notes');
+                if (Array.isArray(fullNotes)) { patch.notes = fullNotes; patch._hubNotesFull = true; }
+            } catch (e) {}
+        }
+        if (!studentHubCache) return;
+        Object.assign(studentHubCache, patch);
+        studentHubCache.loadedAt = Date.now();
+        if (batchStores.includes('lessons') || batchStores.includes('lessonCompletions')) {
+            try { if (typeof buildLessonCoverIndex === 'function') studentHubCache._lessonCoverIdx = buildLessonCoverIndex(studentHubCache.lessons || [], studentHubCache.lessonCompletions || []); } catch (e) {}
+        }
+        if (batchStores.includes('studyCenters')) {
+            try { _hubCenterRegionCache = null; _hubSeedCenterRegions(studentHubCache); } catch (e) {}
+        }
+        _hubComputedCache = null;
+        _hubComputed = null;
+        // Avoid persisting full note bodies to localStorage; metadata-only
+        // caches stay small and are still saved for fast reopening.
+        if (!studentHubCache._hubNotesFull) _hubSaveToLS(studentHubCache);
+        _hubRefreshFailures = 0;
+        if (_hubIsActive()) _hubDebouncedRender();
+        if (_hubIsActive() && stores.includes('retakeRequests')) setTimeout(_hubCheckRetakeAlerts, 100);
+    } catch (e) {
+        _hubRefreshFailures++;
+        if (_hubRefreshFailures < 3) {
+            stores.forEach(s => _hubRefreshPending.add(s));
+            if (!_hubRefreshTimer) _hubRefreshTimer = setTimeout(() => { _hubRefreshTimer = null; _hubRunStoreRefresh(); }, 1500 * _hubRefreshFailures);
+        } else {
+            _hubRefreshFailures = 0;
+            invalidateStudentHubCache();
+            if (_hubIsActive()) _hubDebouncedRender();
+        }
+    } finally {
+        _hubRefreshInFlight = false;
+        if (_hubRefreshPending.size && !_hubRefreshTimer) {
+            _hubRefreshTimer = setTimeout(() => { _hubRefreshTimer = null; _hubRunStoreRefresh(); }, _hubRefreshAgain ? 50 : 250);
+        }
+        _hubRefreshAgain = false;
+    }
 }
 
 function hubVideoPlaying() {
@@ -4118,12 +4203,11 @@ function _hubDebouncedRender() {
     if (_hubRenderDebounce) clearTimeout(_hubRenderDebounce);
     _hubRenderDebounce = setTimeout(() => {
         if (_hubModalOpen || document.querySelector('.modal, .modal-overlay, [class*="modal"]:not(.hidden)')) {
-            invalidateStudentHubCache();
             return;
         }
-        // Never tear down a playing video: refresh data silently, render on next tick.
+        // Never tear down a playing video: data is refreshed in place and the
+        // render waits for the pause/ended event.
         if (hubVideoPlaying()) {
-            invalidateStudentHubCache();
             try {
                 document.querySelectorAll('video, audio').forEach(v => {
                     if (!v.paused && !v.dataset.hubResume) {
@@ -4151,65 +4235,103 @@ function _updateHubRefreshButton() {
     }
 }
 
+function _hubHandleDbChange(e) {
+    try {
+        const { store } = JSON.parse(e.data || '{}');
+        if (store === 'settings') {
+            // Settings records drive the fee/content gates and announcement.
+            // Drop their short-lived caches instead of re-fetching the Hub.
+            _hubContentGateCache = null; _hubContentGateAt = 0;
+            _hubFeeGateCache = null; _hubFeeGateAt = 0;
+            return;
+        }
+        if (!_hubRelevantStores.includes(store)) return;
+        if (studentHubCache) _hubQueueStoreRefresh([store]);
+        else if (_hubIsActive()) _hubDebouncedRender();
+        if (_hubIsActive()) {
+            const labels = {
+                grades: '📊 New grade posted',
+                retakeRequests: '📋 Retake request updated',
+                quizzes: '📋 New quiz available',
+                lessons: '📖 New lesson published',
+                notes: '📄 New note available',
+                courses: '📚 Course updated'
+            };
+            if (typeof showToast === 'function' && labels[store]) {
+                showToast(labels[store], { duration: 2000 });
+            }
+        }
+    } catch (err) {}
+}
+function _hubBindLiveListeners() {
+    if (_hubLiveListenersBound) return;
+    _hubLiveListenersBound = true;
+    document.addEventListener('visibilitychange', () => {
+        if (!_hubIsActive()) return;
+        if (document.visibilityState !== 'visible') return;
+        const connected = typeof window.netSSEConnected === 'function' && window.netSSEConnected();
+        if (connected && studentHubCache) {
+            // The live stream kept this tab current while hidden; trust the
+            // in-memory cache instead of forcing a full reload on every tab switch.
+            studentHubCache.loadedAt = Date.now();
+            _hubDebouncedRender();
+        } else {
+            invalidateStudentHubCache();
+            _hubDebouncedRender();
+        }
+    });
+    document.addEventListener('net:sse-open', (ev) => {
+        if (!ev || !ev.detail || !ev.detail.reconnected) return;
+        // Updates may have been missed while the stream was down: catch up once.
+        if (studentHubCache) _hubQueueStoreRefresh(_hubRelevantStores);
+        else if (_hubIsActive()) _hubDebouncedRender();
+    });
+}
 function startHubLiveSync() {
     if (_hubSSE) { try { _hubSSE.close(); } catch {} _hubSSE = null; }
     if (_hubPollInterval) { clearInterval(_hubPollInterval); _hubPollInterval = null; }
     if (_hubTimestampInterval) { clearInterval(_hubTimestampInterval); _hubTimestampInterval = null; }
 
-    document.addEventListener('visibilitychange', () => {
-        if (!_hubIsActive()) return;
-        if (document.visibilityState === 'visible') {
-            invalidateStudentHubCache();
-            _hubDebouncedRender();
-        }
-    });
+    _hubBindLiveListeners();
 
+    // Polling is only a fallback for environments/browsers where the shared
+    // SSE stream is unavailable or temporarily disconnected. When SSE is open
+    // the server pushes changes and the reconnect event triggers one catch-up.
     _hubPollInterval = setInterval(() => {
+        const connected = typeof window.netSSEConnected === 'function' && window.netSSEConnected();
+        if (connected) return;
         if (_hubIsActive()) {
-            invalidateStudentHubCache();
-            _hubDebouncedRender();
+            if (studentHubCache) _hubQueueStoreRefresh(_hubRelevantStores);
+            else _hubDebouncedRender();
         } else if (document.visibilityState !== 'hidden') {
             // Even when hub not active, keep cache fresh so next open is instant
             invalidateStudentHubCache();
         }
-    }, 30000);
+    }, 60000);
 
     _hubTimestampInterval = setInterval(_updateHubRefreshButton, 1000);
 
     try {
         _hubSSE = { close: function () { } };
-        if (typeof netSSESubscribe === 'function') { netSSEconnect(); } else { _hubSSE = new EventSource('/api/events?token=' + encodeURIComponent(storedToken() || '')); }
-        netSSESubscribe('maintenance', (e) => {
-            try { if (typeof handleMaintenancePush === 'function') handleMaintenancePush(JSON.parse(e.data || '{}').active); } catch {}
-        });
-        netSSESubscribe('db-change', (e) => {
-            try {
-                const { store } = JSON.parse(e.data || '{}');
-                if (!_hubRelevantStores.includes(store)) return;
-                // Always invalidate so next open is fresh, even when hub hidden
-                invalidateStudentHubCache();
-                if (_hubIsActive()) {
-                    _hubDebouncedRender();
-                    const labels = {
-                        grades: '📊 New grade posted',
-                        retakeRequests: '📋 Retake request updated',
-                        quizzes: '📋 New quiz available',
-                        lessons: '📖 New lesson published',
-                        notes: '📄 New note available',
-                        courses: '📚 Course updated'
-                    };
-                    if (typeof showToast === 'function' && labels[store]) {
-                        showToast(labels[store], { duration: 2000 });
-                    }
-                    if (store === 'retakeRequests') setTimeout(_hubCheckRetakeAlerts, 500);
-                }
-            } catch {}
-        });
-        _hubSSE.onerror = () => {
-            try { if (_hubSSE && _hubSSE.readyState === EventSource.CLOSED) {
-                setTimeout(startHubLiveSync, 5000);
-            } } catch {}
-        };
+        if (typeof netSSESubscribe === 'function') {
+            netSSEconnect();
+            netSSESubscribe('maintenance', (e) => {
+                try { if (typeof handleMaintenancePush === 'function') handleMaintenancePush(JSON.parse(e.data || '{}').active); } catch {}
+            });
+            netSSESubscribe('db-change', _hubHandleDbChange);
+        } else {
+            const es = new EventSource('/api/events?token=' + encodeURIComponent(storedToken() || ''));
+            es.addEventListener('maintenance', (e) => {
+                try { if (typeof handleMaintenancePush === 'function') handleMaintenancePush(JSON.parse(e.data || '{}').active); } catch {}
+            });
+            es.addEventListener('db-change', _hubHandleDbChange);
+            es.onerror = () => {
+                try {
+                    if (es.readyState === 2) setTimeout(startHubLiveSync, 5000);
+                } catch (e) {}
+            };
+            _hubSSE = es;
+        }
     } catch (err) {
         console.warn('Student Hub SSE unavailable, using polling only:', err);
     }

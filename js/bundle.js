@@ -4823,7 +4823,7 @@ function startAutoRefresh() {
 // burned its connection budget on repeats of the same data. Everything now
 // shares a single stream through netSSESubscribe().
 // ---------------------------------------------------------------------------
-const __netSSE = { es: null, token: '', subs: {}, connecting: false, retries: 0, timer: null, opened: false, delivered: 0 };
+const __netSSE = { es: null, token: '', subs: {}, connecting: false, retries: 0, timer: null, opened: false, hadOpen: false, delivered: 0 };
 
 // Opens (or reuses) the single live-update stream for this tab. The browser's
 // own EventSource retry is NOT relied on: if the stream dies we schedule our own
@@ -4848,6 +4848,11 @@ function netSSEconnect(force) {
         es.addEventListener('open', () => {
             __netSSE.connecting = false; __netSSE.opened = true; __netSSE.retries = 0;
             _sseConnected = true;
+            const reconnected = __netSSE.hadOpen === true;
+            __netSSE.hadOpen = true;
+            // Lets subscribers refresh data that changed while the stream was
+            // down without a full page reload or constant background polling.
+            try { document.dispatchEvent(new CustomEvent('net:sse-open', { detail: { reconnected: reconnected } })); } catch (e) {}
         });
 
         es.addEventListener('error', () => {
@@ -4892,12 +4897,16 @@ function netSSEDisconnect() {
     try {
         if (__netSSE.timer) { clearTimeout(__netSSE.timer); __netSSE.timer = null; }
         if (__netSSE.es) { try { __netSSE.es.close(); } catch (e) {} }
-        __netSSE.es = null; __netSSE.token = ''; __netSSE.opened = false;
+        __netSSE.es = null; __netSSE.token = ''; __netSSE.opened = false; __netSSE.hadOpen = false; __netSSE.connecting = false;
+        _sseConnected = false;
     } catch (e) {}
 }
 window.netSSEconnect = netSSEconnect;
 window.netSSESubscribe = netSSESubscribe;
 window.netSSEDisconnect = netSSEDisconnect;
+window.netSSEConnected = function () {
+    return !!(__netSSE.opened && __netSSE.es && __netSSE.es.readyState === 1);
+};
 // Diagnostics: proves whether the stream is open and delivering.
 window.__netSSEDebug = function () {
     return {

@@ -779,10 +779,27 @@ function readLogArchiveTail(store, want) {
 // Every write to a store is tracked automatically, so a save can never miss a
 // change and can never rewrite a store that did not change.
 const _dirtyStores = new Set();
+// Lazy lookup indexes (users, students, alumni, centres, regions, courses …).
+// They are rebuilt only after their backing store changes, which removes the
+// repeated full-store scans from authentication, learner scoping and drip sync.
+const _lookupCaches = Object.create(null);
+function invalidateLookupCaches(store) {
+    if (!store) {
+        for (const k of Object.keys(_lookupCaches)) delete _lookupCaches[k];
+        return;
+    }
+    const s = String(store);
+    delete _lookupCaches[s];
+    const prefix = s + ':';
+    for (const k of Object.keys(_lookupCaches)) {
+        if (k.indexOf(prefix) === 0) delete _lookupCaches[k];
+    }
+}
 function markStoreDirty(store) {
     const s = String(store || '');
     if (!s || RUNTIME_DB_KEYS.indexOf(s) >= 0) return;
     _dirtyStores.add(s);
+    invalidateLookupCaches(s);
 }
 // A record can also be edited in place (rec.field = x) without replacing the
 // array element, so the records themselves are tracked too. The proxies are
@@ -837,6 +854,203 @@ function wrapDBObject(raw) {
         set(t, k, v) { markStoreDirty(k); t[k] = wrapStoreValue(k, v); return true; },
         deleteProperty(t, k) { markStoreDirty(k); delete t[k]; return true; }
     });
+}
+
+// ---- Lazy lookup indexes ---------------------------------------------------
+// Authentication, learner scoping and drip updates run on every request. These
+// indexes turn their repeated full-store linear scans into O(1) lookups while
+// keeping the exact first-match semantics of the old find() calls.
+function _userIndex() {
+    let idx = _lookupCaches.users;
+    if (idx) return idx;
+    const byUsername = new Map();
+    const byLower = new Map();
+    const byId = new Map();
+    const byStudentId = new Map();
+    for (const u of (db.users || [])) {
+        if (!u) continue;
+        const un = String(u.username == null ? '' : u.username);
+        if (un && !byUsername.has(un)) byUsername.set(un, u);
+        const low = un.toLowerCase();
+        if (low && !byLower.has(low)) byLower.set(low, u);
+        if (u.id != null) {
+            const id = String(u.id);
+            if (id && !byId.has(id)) byId.set(id, u);
+        }
+        if (u.studentId != null) {
+            const sid = String(u.studentId);
+            if (sid) {
+                let arr = byStudentId.get(sid);
+                if (!arr) byStudentId.set(sid, arr = []);
+                arr.push(u);
+            }
+        }
+    }
+    idx = { byUsername, byLower, byId, byStudentId };
+    _lookupCaches.users = idx;
+    return idx;
+}
+function findUserByUsername(username, opts) {
+    const key = String(username == null ? '' : username);
+    if (!key) return null;
+    const idx = _userIndex();
+    if (opts && opts.ci) {
+        return idx.byUsername.get(key) || idx.byLower.get(key.toLowerCase()) || null;
+    }
+    return idx.byUsername.get(key) || null;
+}
+function findUsersByStudentId(studentId) {
+    const key = String(studentId == null ? '' : studentId);
+    if (!key) return [];
+    return _userIndex().byStudentId.get(key) || [];
+}
+function _studentIndex() {
+    let idx = _lookupCaches.students;
+    if (idx) return idx;
+    const order = new WeakMap();
+    const maps = {
+        byId: new Map(), byAdmission: new Map(), byPhone: new Map(),
+        byEmailLower: new Map(), byNameLower: new Map()
+    };
+    const add = (map, key, s) => {
+        if (key == null) return;
+        const k = String(key);
+        if (!k) return;
+        let arr = map.get(k);
+        if (!arr) map.set(k, arr = []);
+        arr.push(s);
+    };
+    let i = 0;
+    for (const s of (db.students || [])) {
+        if (!s) { i++; continue; }
+        order.set(s, i++);
+        add(maps.byId, s.id, s);
+        add(maps.byAdmission, s.admissionNumber, s);
+        add(maps.byPhone, s.phone, s);
+        if (s.email) add(maps.byEmailLower, String(s.email).toLowerCase(), s);
+        if (s.name) add(maps.byNameLower, String(s.name).trim().toLowerCase(), s);
+    }
+    idx = Object.assign({ order }, maps);
+    _lookupCaches.students = idx;
+    return idx;
+}
+function _firstStudent(idx, lists, predicate) {
+    let best = null;
+    let bestOrder = Infinity;
+    for (const list of lists) {
+        if (!list) continue;
+        for (const s of list) {
+            const pos = idx.order.get(s);
+            if (best && pos >= bestOrder) continue;
+            if (!predicate || predicate(s)) { best = s; bestOrder = pos; }
+        }
+    }
+    return best || null;
+}
+function findStudentById(id) {
+    if (id == null || id === '') return null;
+    const list = _studentIndex().byId.get(String(id));
+    return list && list.length ? list[0] : null;
+}
+function findStudentByAdmission(admissionNumber) {
+    if (admissionNumber == null || admissionNumber === '') return null;
+    const list = _studentIndex().byAdmission.get(String(admissionNumber));
+    return list && list.length ? list[0] : null;
+}
+function findStudentByPhone(phone, opts) {
+    if (phone == null || phone === '') return null;
+    const idx = _studentIndex();
+    const list = idx.byPhone.get(String(phone));
+    if (!list || !list.length) return null;
+    const needActive = !!(opts && opts.excludePending);
+    return _firstStudent(idx, [list], needActive ? (s => s.status !== 'pending') : null);
+}
+function findStudentByEmail(email) {
+    if (!email) return null;
+    const list = _studentIndex().byEmailLower.get(String(email).toLowerCase());
+    return list && list.length ? list[0] : null;
+}
+function findStudentByLoginKeys(keys, predicate) {
+    const idx = _studentIndex();
+    const lists = [];
+    for (const k of (keys || [])) {
+        if (!k || !k.type) continue;
+        if (k.type === 'id') lists.push(idx.byId.get(String(k.value)));
+        else if (k.type === 'admission') lists.push(idx.byAdmission.get(String(k.value)));
+        else if (k.type === 'phone') lists.push(idx.byPhone.get(String(k.value)));
+        else if (k.type === 'email') lists.push(idx.byEmailLower.get(String(k.value).toLowerCase()));
+    }
+    return _firstStudent(idx, lists, predicate || null);
+}
+function _alumniIndex() {
+    let idx = _lookupCaches.alumni;
+    if (idx) return idx;
+    const byId = new Map();
+    const byStudentOrId = new Map();
+    const byAnyLogin = new Map();
+    const byPhone9 = new Map();
+    const byNameLower = new Map();
+    for (const a of (db.alumni || [])) {
+        if (!a) continue;
+        const addFirst = (map, key) => {
+            if (key == null) return;
+            const k = String(key);
+            if (k && !map.has(k)) map.set(k, a);
+        };
+        addFirst(byId, a.id);
+        addFirst(byStudentOrId, a.studentId);
+        addFirst(byStudentOrId, a.id);
+        [a.id, a.studentId, a.admissionNumber, a.phone].forEach(v => addFirst(byAnyLogin, v));
+        if (a.email) addFirst(byAnyLogin, String(a.email).toLowerCase());
+        if (a.phone) {
+            const digits = String(a.phone).replace(/[^0-9]/g, '').slice(-9);
+            if (digits) addFirst(byPhone9, digits);
+        }
+        if (a.name) {
+            const k = String(a.name).trim().toLowerCase();
+            if (k) {
+                let arr = byNameLower.get(k);
+                if (!arr) byNameLower.set(k, arr = []);
+                arr.push(a);
+            }
+        }
+    }
+    idx = { byId, byStudentOrId, byAnyLogin, byPhone9, byNameLower };
+    _lookupCaches.alumni = idx;
+    return idx;
+}
+function findRecordByIdCached(store, id) {
+    if (id == null || id === '') return null;
+    const cacheKey = String(store) + ':id';
+    let map = _lookupCaches[cacheKey];
+    if (!map) {
+        map = new Map();
+        for (const r of (db[store] || [])) {
+            if (!r || r.id == null) continue;
+            const k = String(r.id);
+            if (k && !map.has(k)) map.set(k, r);
+        }
+        _lookupCaches[cacheKey] = map;
+    }
+    return map.get(String(id)) || null;
+}
+function findCenterById(id) {
+    return findRecordByIdCached('studyCenters', id);
+}
+function findRegionById(id) {
+    return findRecordByIdCached('regions', id);
+}
+function findCourseById(id) {
+    return findRecordByIdCached('courses', id);
+}
+function findLessonById(id) {
+    return findRecordByIdCached('lessons', id);
+}
+function findExamById(id) {
+    return findRecordByIdCached('exams', id);
+}
+function findQuizById(id) {
+    return findRecordByIdCached('quizzes', id);
 }
 
 // The database as it should be written to disk (runtime caches removed).
@@ -1214,24 +1428,83 @@ try {
 } catch {}
 
 // ---- End crash-safe data layer ----
+const STUDENT_SSE_STORES = new Set([
+    'students', 'courses', 'lessons', 'notes', 'quizzes', 'exams', 'enrollments',
+    'alumniEnrollments', 'examRegistrations', 'quizRegistrations', 'submissions',
+    'attendance', 'grades', 'payments', 'retakeRequests', 'seating',
+    'courseCompletions', 'lessonCompletions', 'lessonUnlocks', 'alumni',
+    'meetings', 'waivers', 'events', 'feeAgreements', 'studyCenters', 'settings',
+    'regions', 'announcements', 'tickets', 'borrows', 'borrowings', 'books', 'library',
+    'bookCategories', 'musicRegistrations', 'musicAssignments', 'musicTeachers',
+    'musicClasses', 'questionBank', 'categories', 'programs', 'manuals'
+]);
+// Per-learner stores: a change is only relevant to the affected student(s).
+// Staff still receive every signal so admin screens stay live.
+const LEARNER_TARGETED_STORES = new Set([
+    'students', 'payments', 'grades', 'submissions', 'attendance', 'enrollments',
+    'alumniEnrollments', 'examRegistrations', 'quizRegistrations', 'retakeRequests',
+    'lessonCompletions', 'lessonUnlocks', 'courseCompletions', 'feeAgreements',
+    'waivers', 'seating', 'borrows', 'tickets'
+]);
+function sseClientIsStudent(client) {
+    const u = client && (client.user || client);
+    const role = u && (u.role || (u.user && u.user.role));
+    return String(role || '') === 'student';
+}
+function sseClientUsername(client) {
+    const u = client && (client.user || client);
+    return String((u && (u.username || (u.user && u.user.username))) || client && client.username || '');
+}
+function _dbChangeAllowedForStudent(data) {
+    if (!data || typeof data !== 'object') return true;
+    if (data.store) return STUDENT_SSE_STORES.has(String(data.store));
+    if (Array.isArray(data.stores)) return data.stores.some(s => STUDENT_SSE_STORES.has(String(s)));
+    return true;
+}
 function broadcastEvent(event, data, filter) {
     // `filter(client)` decides who receives this payload. It exists so private
     // records (staff <-> student messages) are pushed ONLY to the people who own
     // them, instead of being broadcast to every signed-in browser.
     let delivered = 0;
+    let defaultJson = null;
+    const encodeDefault = () => {
+        if (defaultJson === null) {
+            try {
+                const s = JSON.stringify(data);
+                defaultJson = s === undefined ? 'undefined' : s;
+            } catch (e) { defaultJson = 'null'; }
+        }
+        return defaultJson;
+    };
+    const isDbChange = event === 'db-change';
     for (let i = sseClients.length - 1; i >= 0; i--) {
         const client = sseClients[i];
         if (client.res.writableEnded) { sseClients.splice(i, 1); continue; }
         let payload = data;
+        let encoded = null;
         if (filter) {
             let ok = false;
             try { ok = !!filter(client, data); } catch (e) { ok = false; }
             if (!ok) continue;
             if (typeof filter.payload === 'function') {
                 try { payload = filter.payload(client, data); } catch (e) { continue; }
+                if (payload === data) encoded = encodeDefault();
+                else {
+                    try {
+                        const s = JSON.stringify(payload);
+                        encoded = s === undefined ? 'undefined' : s;
+                    } catch (e) { continue; }
+                }
+            } else {
+                encoded = encodeDefault();
             }
+        } else {
+            // Students only need the stores their own screens use. Skipping
+            // staff-only stores here keeps irrelevant changes off learner tabs.
+            if (isDbChange && sseClientIsStudent(client) && !_dbChangeAllowedForStudent(data)) continue;
+            encoded = encodeDefault();
         }
-        try { client.res.write('event: ' + event + '\ndata: ' + JSON.stringify(payload) + '\n\n'); delivered++; } catch (e) {}
+        try { client.res.write('event: ' + event + '\ndata: ' + encoded + '\n\n'); delivered++; } catch (e) {}
     }
     __lastBroadcast = { event: event, delivered: delivered, at: Date.now() };
 }
@@ -1242,6 +1515,80 @@ function broadcastStoreChange(store, record, action) {
     const payload = { store: store, action: action || (record ? 'upsert' : 'change') };
     if (record) payload.record = record;
     broadcastEvent('db-change', payload);
+}
+
+// Resolve the login username(s) linked to a learner record. Student sessions
+// are keyed by users.username (often the phone number), while records carry a
+// student id, admission number or phone. The cache lookups make this cheap.
+function _learnerUsernamesForRecord(rec, store) {
+    const out = new Set();
+    if (!rec || typeof rec !== 'object') return out;
+    const addUsername = (v) => {
+        if (v == null) return;
+        const key = String(v).trim();
+        if (!key) return;
+        const hit = findUserByUsername(key, { ci: true });
+        if (hit && hit.username != null) out.add(String(hit.username).toLowerCase());
+        else out.add(key.toLowerCase());
+    };
+    if (rec.username != null) addUsername(rec.username);
+    if (rec.userId != null) {
+        const hit = findUserByUsername(rec.userId, { ci: true });
+        if (hit && hit.username != null) out.add(String(hit.username).toLowerCase());
+    }
+    const sids = new Set();
+    if (rec.studentId != null) sids.add(String(rec.studentId));
+    if (store === 'students' && rec.id != null) sids.add(String(rec.id));
+    for (const sid of sids) {
+        if (!sid) continue;
+        for (const u of findUsersByStudentId(sid)) addUsername(u.username);
+        const direct = findUserByUsername(sid, { ci: true });
+        if (direct) addUsername(direct.username);
+        const stu = findStudentById(sid) || findStudentByAdmission(sid);
+        if (stu) {
+            const aliasKeys = new Set([
+                stu.id, stu.admissionNumber, stu.phone, stu.email, stu.username
+            ].filter(v => v != null && v !== '').map(String));
+            for (const key of aliasKeys) {
+                for (const u of findUsersByStudentId(key)) addUsername(u.username);
+                const directUser = findUserByUsername(key, { ci: true });
+                if (directUser) addUsername(directUser.username);
+            }
+        }
+    }
+    if (rec.studentPhone) {
+        const hit = findUserByUsername(rec.studentPhone, { ci: true });
+        if (hit) addUsername(hit.username);
+    }
+    return out;
+}
+function broadcastLearnerChange(store, records, opts) {
+    const storeName = String(store || '');
+    const payload = { store: storeName };
+    if (!LEARNER_TARGETED_STORES.has(storeName)) return broadcastEvent('db-change', payload);
+    const list = Array.isArray(records) ? records : (records ? [records] : []);
+    const targets = new Set();
+    let unresolved = list.length === 0;
+    for (const rec of list) {
+        const names = _learnerUsernamesForRecord(rec, storeName);
+        if (!names.size) unresolved = true;
+        names.forEach(n => targets.add(n));
+    }
+    // Unknown/legacy record shapes fall back to the broad signal so no learner
+    // misses an update. A brand-new student with no login yet has no student
+    // audience, so only staff need that signal.
+    const unresolvedToAll = !(opts && opts.unresolvedToAll === false) && storeName !== 'students';
+    if (unresolved && unresolvedToAll) return broadcastEvent('db-change', payload);
+    const filter = function (c) {
+        if (!sseClientIsStudent(c)) return true;
+        if (!STUDENT_SSE_STORES.has(storeName)) return false;
+        return targets.has(sseClientUsername(c).toLowerCase());
+    };
+    broadcastEvent('db-change', payload, filter);
+}
+function broadcastStoreSignal(store, records, opts) {
+    if (LEARNER_TARGETED_STORES.has(String(store))) return broadcastLearnerChange(store, records, opts);
+    return broadcastEvent('db-change', { store });
 }
 
 // Private store: only the sender and the recipient receive the row itself.
@@ -1599,7 +1946,12 @@ function invalidateSettingsCache() {
 function ownerUsername() {
     const env = String(process.env.OWNER_USERNAME || '').trim();
     if (env) return env;
-    const rec = (db.settings || []).find(s => s.key === 'owner');
+    const cacheKey = 'settings:ownerRecord';
+    let rec = _lookupCaches[cacheKey];
+    if (rec === undefined) {
+        rec = (db.settings || []).find(s => s.key === 'owner') || null;
+        _lookupCaches[cacheKey] = rec;
+    }
     const v = rec ? (rec.value || rec) : null;
     return v && v.username ? String(v.username) : '';
 }
@@ -1727,36 +2079,111 @@ function bootstrapOwner() {
     process.stderr.write('OWNER_BOOTSTRAP: created the owner account "' + uname + '". Remove OWNER_BOOTSTRAP_PASSWORD from the environment now.\n');
 }
 
+const SAVE_DEBOUNCE_MS = 500;
+const SAVE_MAX_WAIT_MS = 2500;
+// Stores that receive very frequent small progress updates (lesson reading /
+// video tracking). They are still written without data loss, just coalesced so
+// a busy hour cannot rewrite the whole store on every heartbeat.
+const STORE_FLUSH_MIN_MS = { lessonCompletions: 5000 };
+const _lastStoreFlushAt = Object.create(null);
+const _storeRetryAfter = Object.create(null);
 let _saveTimer = null;
-function saveDB() {
-    if (_saveTimer) clearTimeout(_saveTimer);
+let _saveTimerDueAt = 0;
+let _saveFirstDirtyAt = 0;
+function _armSaveTimer(dueAt) {
+    if (_saveTimer) {
+        if (_saveTimerDueAt && _saveTimerDueAt <= dueAt) return;
+        clearTimeout(_saveTimer);
+    }
+    const wait = Math.max(0, Number(dueAt) - Date.now());
+    _saveTimerDueAt = Date.now() + wait;
     _saveTimer = setTimeout(() => {
         _saveTimer = null;
-        flushStores();
-    }, 500);
+        _saveTimerDueAt = 0;
+        flushStores(false);
+    }, wait);
+    if (_saveTimer && typeof _saveTimer.unref === 'function') _saveTimer.unref();
+}
+function _earliestReadyStore(now) {
+    let allWaiting = _dirtyStores.size > 0;
+    let earliest = Infinity;
+    for (const store of _dirtyStores) {
+        const waitUntil = Math.max(
+            _storeRetryAfter[store] || 0,
+            (_lastStoreFlushAt[store] || 0) + (STORE_FLUSH_MIN_MS[store] || 0)
+        );
+        if (waitUntil <= now) { allWaiting = false; break; }
+        if (waitUntil < earliest) earliest = waitUntil;
+    }
+    return allWaiting ? earliest : 0;
+}
+function saveDB() {
+    const now = Date.now();
+    if (!_saveFirstDirtyAt) _saveFirstDirtyAt = now;
+    const waitingUntil = _earliestReadyStore(now);
+    const dueAt = waitingUntil || Math.min(now + SAVE_DEBOUNCE_MS, _saveFirstDirtyAt + SAVE_MAX_WAIT_MS);
+    _armSaveTimer(dueAt);
 }
 function flushDB() {
     if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
-    flushStores();
+    _saveTimerDueAt = 0;
+    _saveFirstDirtyAt = 0;
+    flushStores(true);
 }
 // Write the stores that changed - and only those.
-function flushStores() {
+function flushStores(force) {
     const _flushStarted = process.hrtime.bigint();
     if (DB_STORAGE_MODE === 'single') {
         safeWriteJSON(db);
+        _saveFirstDirtyAt = 0;
         _perfRecordDbFlush(Number(process.hrtime.bigint() - _flushStarted) / 1e6, 1);
         return;
     }
     const stores = Array.from(_dirtyStores);
+    const now = Date.now();
+    let written = 0;
+    let retryDueAt = 0;
     for (const store of stores) {
-        if (RUNTIME_DB_KEYS.indexOf(store) >= 0) continue;
+        if (RUNTIME_DB_KEYS.indexOf(store) >= 0) { _dirtyStores.delete(store); continue; }
+        const minMs = force ? 0 : (STORE_FLUSH_MIN_MS[store] || 0);
+        const last = _lastStoreFlushAt[store] || 0;
+        if (minMs && now - last < minMs) {
+            retryDueAt = Math.max(retryDueAt, last + minMs);
+            continue;
+        }
+        const retryAfter = force ? 0 : (_storeRetryAfter[store] || 0);
+        if (retryAfter > now) {
+            retryDueAt = Math.max(retryDueAt, retryAfter);
+            continue;
+        }
         if (isLogStore(store)) { try { trimLogStore(store); } catch (e) { console.error('trimLogStore failed: ' + e.message); } }
-        writeStoreFile(store, db[store]);
+        const ok = writeStoreFile(store, db[store]);
+        if (ok) {
+            _dirtyStores.delete(store);
+            delete _storeRetryAfter[store];
+            _lastStoreFlushAt[store] = Date.now();
+            written++;
+        } else {
+            // Keep the store dirty and back off before retrying instead of
+            // silently dropping the change. Force flushes (shutdown/restore)
+            // still attempt the write immediately.
+            const retryAt = Date.now() + 2000;
+            _storeRetryAfter[store] = retryAt;
+            retryDueAt = Math.max(retryDueAt, retryAt);
+        }
     }
-    // Cleared AFTER the writes so a change made during the flush is not lost.
-    _dirtyStores.clear();
-    scheduleFullBackup();
-    _perfRecordDbFlush(Number(process.hrtime.bigint() - _flushStarted) / 1e6, stores.length);
+    if (retryDueAt) {
+        _saveFirstDirtyAt = _dirtyStores.size ? Date.now() : 0;
+        _armSaveTimer(Math.max(retryDueAt, Date.now() + 50));
+    } else if (_dirtyStores.size) {
+        // A store was marked during the pass: make sure its save is scheduled.
+        _saveFirstDirtyAt = Date.now();
+        saveDB();
+    } else {
+        _saveFirstDirtyAt = 0;
+    }
+    if (written) scheduleFullBackup();
+    _perfRecordDbFlush(Number(process.hrtime.bigint() - _flushStarted) / 1e6, written);
 }
 process.on('exit', flushDB);
 // Railway (and every sane supervisor) stops a container with SIGTERM. Without
@@ -2079,7 +2506,7 @@ function getRequestUser(req) {
     if (hasMaintenanceBypass(req)) {
         const token = parseCookies(req).mt_bypass;
         const entry = token && maintenanceBypassTokens.get(token);
-        const user = entry && (db.users || []).find(u => u.username === entry.username);
+        const user = entry && findUserByUsername(entry.username);
         if (user) {
             const u = asAuthorisedUser(user);
             return { role: u.role, username: u.username, user: u, isOwner: !!u.isOwner };
@@ -2246,19 +2673,19 @@ function pacingScopeInfo(user, role) {
     if (role === 'country') return { country: countryScopeOf(user) || '' };
     if (role === 'region') {
         const regionId = String((user && user.user && user.user.regionId) || '');
-        const region = (db.regions || []).find(r => r && String(r.id) === regionId) || null;
+        const region = findRegionById(regionId);
         return { country: String((region && region.country) || ''), regionId: regionId };
     }
     return {};
 }
 function pacingRegionById(id) {
-    return (db.regions || []).find(r => r && String(r.id) === String(id)) || null;
+    return findRegionById(id);
 }
 function pacingCenterById(id) {
-    return (db.studyCenters || []).find(c => c && String(c.id) === String(id)) || null;
+    return findCenterById(id);
 }
 function pacingStudentById(id) {
-    return (db.students || []).find(s => s && (String(s.id) === String(id) || String(s.admissionNumber || '') === String(id))) || null;
+    return findStudentByLoginKeys([{ type: 'id', value: id }, { type: 'admission', value: id }]);
 }
 function pacingStudentRegionId(student) {
     if (!student) return '';
@@ -2759,7 +3186,7 @@ function syncCourseGradeFromAssessments(studentId, courseId, semester, opts) {
                 if (removable.length) {
                     db.grades = (db.grades || []).filter(g => !removable.includes(g));
                     saveDB();
-                    try { broadcastEvent('db-change', { store: 'grades' }); } catch {}
+                    try { broadcastLearnerChange('grades', [{ studentId: studentId }]); } catch {}
                     auditLog('removed', 'course-grade', {
                         studentId, courseId, semester: Number(semester) || 1, reason: 'incomplete', count: removable.length
                     }, 'system');
@@ -2807,7 +3234,7 @@ function syncCourseGradeFromAssessments(studentId, courseId, semester, opts) {
             db.grades = db.grades.filter(g => !duplicates.includes(g));
         }
         saveDB();
-        try { broadcastEvent('db-change', { store: 'grades' }); } catch {}
+        try { broadcastLearnerChange('grades', [{ studentId: studentId }]); } catch {}
         auditLog(existing ? 'recomputed' : 'computed', 'course-grade', {
             studentId, courseId, semester: Number(semester) || 1, score: result.score,
             source: 'assessments', duplicatesRemoved: duplicates.length
@@ -2889,27 +3316,20 @@ try { backfillCourseGradesFromAssessments(); } catch (e) { console.error('boot c
 // the students-store row has been archived.
 function findAlumniForUser(user) {
     if (!user) return null;
-    const uRec = (db.users || []).find(u => u && String(u.username) === String(user.username)) || {};
-    const alumni = db.alumni || [];
+    const uRec = findUserByUsername(user.username) || {};
+    const alumniIdx = _alumniIndex();
     const aid = String(user.alumniId || uRec.alumniId || '').trim();
     const sid = String(user.studentId || uRec.studentId || '').trim();
     const login = String(user.username || '').trim();
-    const loginLower = login.toLowerCase();
     const digits = login.replace(/[^0-9]/g, '').slice(-9);
-    let hit = aid ? alumni.find(a => a && String(a.id) === aid) : null;
-    if (!hit && sid) hit = alumni.find(a => a && (String(a.studentId || '') === sid || String(a.id || '') === sid));
-    if (!hit && login) hit = alumni.find(a => a && (
-        String(a.id || '') === login ||
-        String(a.studentId || '') === login ||
-        String(a.admissionNumber || '') === login ||
-        String(a.phone || '') === login ||
-        String(a.email || '').toLowerCase() === loginLower
-    ));
-    if (!hit && digits) hit = alumni.find(a => a && a.phone && String(a.phone).replace(/[^0-9]/g, '').slice(-9) === digits);
+    let hit = aid ? (alumniIdx.byId.get(aid) || null) : null;
+    if (!hit && sid) hit = alumniIdx.byStudentOrId.get(sid) || null;
+    if (!hit && login) hit = alumniIdx.byAnyLogin.get(login) || alumniIdx.byAnyLogin.get(login.toLowerCase()) || null;
+    if (!hit && digits) hit = alumniIdx.byPhone9.get(digits) || null;
     if (!hit && user._allowAlumniNameMatch === true) {
         const nameLower = String(user.name || uRec.name || '').trim().toLowerCase();
         if (nameLower) {
-            const matches = alumni.filter(a => a && String(a.name || '').trim().toLowerCase() === nameLower);
+            const matches = alumniIdx.byNameLower.get(nameLower) || [];
             if (matches.length === 1) hit = matches[0];
         }
     }
@@ -2917,9 +3337,9 @@ function findAlumniForUser(user) {
 }
 function studentAliases(user) {
     if (!user) return new Set();
-    const uRec = (db.users || []).find(u => u && String(u.username) === String(user.username));
+    const uRec = findUserByUsername(user.username);
     const stuId = String(user.studentId || '');
-    const myStu = (db.students || []).find(s => s && String(s.id) === String(stuId || (uRec && uRec.studentId) || ''));
+    const myStu = findStudentById(stuId || (uRec && uRec.studentId) || '');
     const alumni = findAlumniForUser(user);
     return new Set([
         stuId, String((uRec && uRec.studentId) || ''), String(user.username || ''),
@@ -2934,17 +3354,16 @@ function studentAliases(user) {
 // never says whose paper it is.
 function serverStudentId(user) {
     if (!user) return '';
-    const uRec = (db.users || []).find(u => u && String(u.username) === String(user.username));
+    const uRec = findUserByUsername(user.username);
     const direct = String(user.studentId || (uRec && uRec.studentId) || '');
-    const students = db.students || [];
-    if (direct && students.some(s => s && String(s.id) === direct)) return direct;
+    if (direct && findStudentById(direct)) return direct;
     const login = String(user.username || '');
-    const byLogin = students.find(s => s && (
-        String(s.id || '') === login ||
-        String(s.id || '') === 'STU-' + login ||
-        String(s.admissionNumber || '') === login ||
-        String(s.email || '') === login
-    ));
+    const byLogin = findStudentByLoginKeys([
+        { type: 'id', value: login },
+        { type: 'id', value: 'STU-' + login },
+        { type: 'admission', value: login },
+        { type: 'email', value: login }
+    ]);
     if (byLogin) return String(byLogin.id);
     const alumni = findAlumniForUser(user);
     if (alumni) return String(alumni.studentId || alumni.id || '');
@@ -3223,13 +3642,13 @@ function assessmentTimeZone(a, user) {
     if (a && a.country) names.push(String(a.country).trim().toUpperCase());
     try {
         const sid = serverStudentId(user || {});
-        const student = sid ? (db.students || []).find(s => s && String(s.id) === String(sid)) : null;
+        const student = sid ? findStudentById(sid) : null;
         if (student) {
             if (student.country) names.push(String(student.country).trim().toUpperCase());
-            const center = (db.studyCenters || []).find(c => c && String(c.id) === String(student.studyCenterId));
+            const center = findCenterById(student.studyCenterId);
             if (center && center.country) names.push(String(center.country).trim().toUpperCase());
             const regionId = (center && center.regionId) || student.regionId;
-            const region = regionId ? (db.regions || []).find(r => r && String(r.id) === String(regionId)) : null;
+            const region = regionId ? findRegionById(regionId) : null;
             if (region && region.country) names.push(String(region.country).trim().toUpperCase());
         }
     } catch {}
@@ -3725,11 +4144,11 @@ function meetingVisibleTo(user, mtg) {
         if (roles.length && !roles.includes('student')) return false;
         const su = user.user || {};
         const sid = String(su.studentId || '');
-        const stu = sid ? ((db.students || []).find(s => String(s.id) === String(sid)) || null) : null;
+        const stu = sid ? findStudentById(sid) : null;
         const myCenter = stu ? (stu.studyCenterId || '') : '';
         let myRegion = '';
         if (myCenter) {
-            const c = (db.studyCenters || []).find(x => String(x.id) === String(myCenter));
+            const c = findCenterById(myCenter);
             myRegion = c ? (c.regionId || '') : '';
         }
         const rids = Array.isArray(aud.regionIds) ? aud.regionIds.map(String) : [];
@@ -3756,7 +4175,7 @@ function meetingVisibleTo(user, mtg) {
 function learnerAssessmentContext(user) {
     const sid = serverStudentId(user || {});
     if (!sid) return null;
-    const student = (db.students || []).find(s => s && String(s.id) === String(sid))
+    const student = findStudentById(sid)
         || findAlumniForUser(user || {})
         || null;
     if (!student) return null;
@@ -3766,8 +4185,8 @@ function learnerAssessmentContext(user) {
     aliases.add(canonicalId);
     if (student.studentId) aliases.add(String(student.studentId));
     if (student.admissionNumber) aliases.add(String(student.admissionNumber));
-    const center = (db.studyCenters || []).find(c => c && String(c.id) === String(student.studyCenterId)) || null;
-    const region = (db.regions || []).find(r => r && String(r.id) === String((center && center.regionId) || student.regionId)) || null;
+    const center = findCenterById(student.studyCenterId) || null;
+    const region = findRegionById((center && center.regionId) || student.regionId) || null;
     const enrolledCourseIds = new Set((db.enrollments || [])
         .filter(e => e && aliases.has(String(e.studentId)))
         .map(e => String(e.courseId)));
@@ -3777,7 +4196,7 @@ function learnerAssessmentContext(user) {
     (db.alumniEnrollments || [])
         .filter(g => {
             if (!g || !aliases.has(String(g.studentId)) || !alumniGrantActive(g)) return false;
-            const course = (db.courses || []).find(c => c && String(c.id) === String(g.courseId));
+            const course = findCourseById(g.courseId);
             return !!(course && alumniCourseSettings(course).enabled);
         })
         .forEach(g => enrolledCourseIds.add(String(g.courseId)));
@@ -4081,7 +4500,7 @@ function filterStoreForUser(user, store, rows, opts) {
         // regional coordinators reading every country's message logs.
         let scope = user.user.country || '';
         if (!scope && user.user.regionId) {
-            const region = (db.regions || []).find(r => r && String(r.id) === String(user.user.regionId));
+            const region = findRegionById(user.user.regionId);
             scope = (region && region.country) || '';
         }
         if (!scope) return rows;
@@ -4555,7 +4974,7 @@ function sessionUserForToken(token) {
         if (s) sessions.delete(token);
         return null;
     }
-    const user = (db.users || []).find(u => u.username === s.username);
+    const user = findUserByUsername(s.username, { ci: true });
     if (!user || (user.status && user.status !== 'active')) return null;
     // Activity keeps a background/open tab signed in. Throttle the disk write,
     // not the in-memory extension, so normal requests stay fast.
@@ -7103,7 +7522,7 @@ function hasMaintenanceBypass(req) {
         maintenanceBypassTokens.delete(token);
         return false;
     }
-    const user = (db.users || []).find(u => u.username === entry.username);
+    const user = findUserByUsername(entry.username);
     return !!(user && hasAdminPrivileges(user) && (!user.status || user.status === 'active'));
 }
 
@@ -7338,7 +7757,7 @@ function handleAPI(req, res) {
     // GET /api/events â€” SSE stream for real-time updates (authenticated only)
     if (parts.length === 2 && parts[1] === 'events' && req.method === 'GET') {
         const qUser = sessionUserForToken(urlObj.searchParams.get('token'));
-        const hUser = getSessionUser(req);
+        const hUser = qUser ? null : getSessionUser(req);
         if (!qUser && !hUser) return json(res, 401, { error: 'Not authenticated' });
         const sseHeaders = {
             'Content-Type': 'text/event-stream',
@@ -7847,7 +8266,7 @@ function handleAPI(req, res) {
                     auditLog('adopted', 'student', { id, country, studyCenterId: updated.studyCenterId, admissionNumber, prevCountry });
                     invalidateCountryIndex();
                     saveDB();
-                    broadcastEvent('db-change', { store });
+                    broadcastLearnerChange('students', [updated], { unresolvedToAll: false });
                     return json(res, 200, { ok: true, admissionNumber, studyCenterId: updated.studyCenterId, country });
                 }
                 // Generic non-student adoption: just stamp the country so the
@@ -7857,7 +8276,7 @@ function handleAPI(req, res) {
                 auditLog('adopted', store, { id, country });
                 invalidateCountryIndex();
                 saveDB();
-                broadcastEvent('db-change', { store });
+                broadcastStoreSignal(store, [updated], { unresolvedToAll: store !== 'students' });
                 return json(res, 200, { ok: true, country });
             } catch (e) { json(res, 400, { error: 'Invalid request: ' + (e && e.message) }); }
         });
@@ -8553,12 +8972,13 @@ ${verified ? `<a class="btn sec" href="/#verify">✓ Verify this document</a>` :
                 try { fs.writeFileSync(DB_BACKUP, JSON.stringify(data), 'utf8'); } catch {}
                 db = wrapDBObject(data);
                 invalidateSettingsCache();
+                invalidateLookupCaches();
                 if (DB_STORAGE_MODE === 'files') {
                     // A restore replaces EVERYTHING: mark all stores dirty and
                     // drop the log archives, so nothing older survives.
                     Object.keys(db).forEach(k => markStoreDirty(k));
                     Object.keys(LOG_STORES).forEach(k => clearLogArchive(k));
-                    flushStores();
+                    flushStores(true);
                 } else {
                     saveDB();
                 }
@@ -8597,33 +9017,48 @@ let { input, password, country } = parsedBody;
                 if (loginRateBlocked(req, input)) {
                     return json(res, 429, { error: 'Too many failed attempts. Please try again in 15 minutes.' });
                 }
-                const countriesSetting = (db.settings || []).find(s => s.key === 'countries');
+                const countriesSetting = settingRecord('countries');
                 const countriesList = countriesSetting ? (countriesSetting.value || countriesSetting) : [];
                 // Country validation is done AFTER user lookup so admin can bypass (see below)
 
                 const hash = pw => crypto.createHash('sha256').update(pw, 'utf8').digest('hex');
-                const users = db.users || [];
-                const students = db.students || [];
+                const userForStudent = (student) => {
+                    if (!student) return null;
+                    return findUsersByStudentId(student.id)[0]
+                        || findUserByUsername(student.id)
+                        || findUserByUsername(student.admissionNumber)
+                        || findUserByUsername(student.phone)
+                        || findUserByUsername(student.email)
+                        || null;
+                };
 
                 // Lookup user by username, studentId, phone, email, or admission number
                 // (usernames match case-insensitively — "John" and "john" are the same account)
                 const inputLower = String(input).toLowerCase();
-                let user = users.find(u => u.username === input) || users.find(u => String(u.username || '').toLowerCase() === inputLower);
-                if (!user) user = users.find(u => u.studentId === input);
+                let user = findUserByUsername(input, { ci: true });
+                if (!user) user = findUsersByStudentId(input)[0] || null;
                 if (!user) {
-                    const student = students.find(s => s.phone === input && s.status !== 'pending');
-                    if (student) user = users.find(u => u.studentId === student.id || u.username === student.id || u.username === student.admissionNumber || u.username === student.phone || u.username === student.email);
+                    const student = findStudentByPhone(input, { excludePending: true });
+                    if (student) user = userForStudent(student);
                 }
                 if (!user) {
-                    const student = students.find(s => (s.admissionNumber === input || s.id === input) && s.status !== 'pending');
-                    if (student) user = users.find(u => u.studentId === student.id || u.username === student.id || u.username === student.admissionNumber || u.username === student.phone || u.username === student.email);
+                    const student = findStudentByLoginKeys(
+                        [{ type: 'admission', value: input }, { type: 'id', value: input }],
+                        s => s.status !== 'pending'
+                    );
+                    if (student) user = userForStudent(student);
                 }
                 if (!user) {
-                    const student = students.find(s => s.phone === input || s.admissionNumber === input || s.id === input);
-                    if (student) user = users.find(u => u.role === 'student' && u.name && student.name && u.name.toLowerCase() === student.name.toLowerCase());
+                    const student = findStudentByLoginKeys(
+                        [{ type: 'phone', value: input }, { type: 'admission', value: input }, { type: 'id', value: input }]
+                    );
+                    if (student) user = (db.users || []).find(u => u.role === 'student' && u.name && student.name && u.name.toLowerCase() === student.name.toLowerCase()) || null;
                 }
                 if (!user) {
-                    const candidate = students.find(s => (s.phone === input || s.admissionNumber === input || s.id === input) && LOGIN_STUDENT_STATUSES.has(String(s.status || '').toLowerCase()) && s.phone && s.admissionNumber);
+                    const candidate = findStudentByLoginKeys(
+                        [{ type: 'phone', value: input }, { type: 'admission', value: input }, { type: 'id', value: input }],
+                        s => LOGIN_STUDENT_STATUSES.has(String(s.status || '').toLowerCase()) && !!s.phone && !!s.admissionNumber
+                    );
                     if (candidate) {
                         const pwHash = hash(candidate.admissionNumber);
                         if (pwHash === hash(password) || candidate.admissionNumber === password) {
@@ -8640,12 +9075,18 @@ user = { username: candidate.phone, password: hashPassword(candidate.admissionNu
                 // Recognise the owner by role, flag, or configured username, so a
                 // promoted/legacy record can never sign in with fewer rights.
                 user = asAuthorisedUser(user);
-                const storedUser = (db.users || []).find(u => u.username === user.username) || user;
+                const storedUser = findUserByUsername(user.username) || user;
 
                 let pwMatch = verifyPassword(password, user.password) || user.password === password;
 
                 if (!pwMatch && user.role === 'student') {
-                    const s = students.find(s => s.id === user.studentId || s.phone === user.username || s.email === user.username || (user.name && s.name === user.name));
+                    let s = findStudentById(user.studentId)
+                        || findStudentByPhone(user.username)
+                        || findStudentByEmail(user.username);
+                    if (!s && user.name) {
+                        const sameName = _studentIndex().byNameLower.get(String(user.name).trim().toLowerCase()) || [];
+                        s = sameName.find(x => x && x.name === user.name) || null;
+                    }
                     if (s && s.admissionNumber) pwMatch = verifyPassword(s.admissionNumber, user.password) || s.admissionNumber === password;
                 }
 
@@ -8752,7 +9193,9 @@ user = { username: candidate.phone, password: hashPassword(candidate.admissionNu
 
                 // Ensure studentId is present for student users
                 if (user.role === 'student' && !user.studentId) {
-                    const student = students.find(s => s.phone === user.username || s.id === user.username || s.email === user.username);
+                    const student = findStudentByPhone(user.username)
+                        || findStudentById(user.username)
+                        || findStudentByEmail(user.username);
                     if (student) user.studentId = student.id;
                 }
 
@@ -8778,7 +9221,7 @@ user = { username: candidate.phone, password: hashPassword(candidate.admissionNu
                 // Include the live terms version so the client can decide whether
                 // the terms modal is needed without downloading the full (1+ MB)
                 // branding record on every sign-in.
-                const _brandingSetting = (db.settings || []).find(s => s && s.key === 'branding');
+                const _brandingSetting = settingRecord('branding');
                 const _brandingHolder = _brandingSetting && _brandingSetting.value && typeof _brandingSetting.value === 'object' ? _brandingSetting.value : _brandingSetting;
                 const _liveTermsVersion = _brandingHolder && _brandingHolder.termsContent ? (_brandingHolder.termsVersion || 1) : 0;
 
@@ -10100,7 +10543,7 @@ function decodeHtmlEntities(s) {
                             if (!Array.isArray(db.payments)) db.payments = [];
                             const _pStu = (db.students || []).find(x => String(x.id) === String(studentId));
                             db.payments.push({ id: 'PMT-' + Date.now().toString(36).toUpperCase(), studentId, amount: amountPaid, account: (txn && txn.account) || 'tuition', method: 'M-Pesa STK', reference: mpesaReceipt, mpesaCheckout: checkoutId, notes: 'Paid via ' + payerPhone, receiptNo, date: d.toISOString().split('T')[0], createdAt: d.toISOString(), country: (_pStu && _pStu.country) || '' });
-                            broadcastEvent('db-change', { store: 'payments' });
+                            broadcastLearnerChange('payments', [{ studentId: studentId }]);
                         }
                     }
                     saveDB();
@@ -10158,7 +10601,7 @@ function decodeHtmlEntities(s) {
                             txn.status = 'complete';
                             txn.completedAt = d.toISOString();
                             txn.completedVia = 'query';
-                            broadcastEvent('db-change', { store: 'payments' });
+                            broadcastLearnerChange('payments', [{ studentId: txn.studentId }]);
                             saveDB();
                             auditLog('mpesa-payment', 'payment', { checkoutId: cid, amount: txn.amount, via: 'query' }, 'mpesa-query');
                         }
@@ -10840,7 +11283,7 @@ function decodeHtmlEntities(s) {
                     };
                     db.students.push(student);
                     saveDB();
-                    broadcastEvent('db-change', { store: 'students' });
+                    broadcastLearnerChange('students', [student], { unresolvedToAll: false });
                     // Create admin alert
                     if (!db.alerts) db.alerts = [];
                     db.alerts.push({
@@ -10907,7 +11350,9 @@ function decodeHtmlEntities(s) {
                 db.lessonCompletions = db.lessonCompletions || [];
                 const E = dripEngine;
                 const persist = (stores) => {
-                    (Array.isArray(stores) ? stores : [stores]).forEach(s => { try { broadcastEvent('db-change', { store: s }); } catch (e) {} });
+                    (Array.isArray(stores) ? stores : [stores]).forEach(s => {
+                        try { broadcastLearnerChange(s, [{ studentId: sid }]); } catch (e) {}
+                    });
                     courseGate.invalidate();
                     saveDB();
                 };
@@ -11331,6 +11776,17 @@ return json(res, 200, result);
                 if (!db[store]) db[store] = [];
                 const result = { ok: 0, errors: [] };
                 const isDocStore = store === 'certificates' || store === 'idCards' || store === 'idcards';
+                // One key -> array-index lookup for the whole batch instead of
+                // running find() + findIndex() per record (O(n²) on big stores).
+                const _batchSig = (v) => typeof v + ':' + String(v);
+                const _batchIndex = new Map();
+                for (let _bi = 0; _bi < db[store].length; _bi++) {
+                    const _bx = db[store][_bi];
+                    if (!_bx || _bx[keyPath] === undefined || _bx[keyPath] === null) continue;
+                    const _bs = _batchSig(_bx[keyPath]);
+                    if (!_batchIndex.has(_bs)) _batchIndex.set(_bs, _bi);
+                }
+                const _batchTouched = [];
                 for (const rec of records) {
                     if (!rec || typeof rec !== 'object') { result.errors.push({ error: 'Not an object' }); continue; }
                     if (store === 'certificates' && (rec.type === 'transcript' || rec.type === 'final-transcript') && !isOwnerOrAdminUser(user)) {
@@ -11368,7 +11824,9 @@ return json(res, 200, result);
                         if (r.key === 'adminAccess' && !isOwnerUser(user)) { result.errors.push({ key: pk, error: 'Only the owner can change which tabs the administrator may open' }); continue; }
                         if (r.key === 'owner' && !isOwnerUser(user)) { result.errors.push({ key: pk, error: 'Only the owner can change the owner account' }); continue; }
                     }
-                    const _exB = db[store].find(x => x[keyPath] === pk) || null;
+                    const _bsB = _batchSig(pk);
+                    const _bIdx = _batchIndex.has(_bsB) ? _batchIndex.get(_bsB) : -1;
+                    const _exB = _bIdx >= 0 ? db[store][_bIdx] : null;
                     preserveDocIdentity(store, r, _exB);
                     const _scB = scopeWrite(user, store, r, _exB);
                     if (_scB) { result.errors.push({ error: _scB }); continue; }
@@ -11378,9 +11836,13 @@ return json(res, 200, result);
                     }
                     const _gateB = courseGateWriteDenied(user, store, r);
                     if (_gateB) { result.errors.push({ key: pk, error: _gateB, code: 'course_locked' }); continue; }
-                    const idx = db[store].findIndex(x => x[keyPath] === pk);
+                    const idx = _bIdx;
                     if (idx >= 0) db[store][idx] = r;
-                    else db[store].push(r);
+                    else {
+                        db[store].push(r);
+                        _batchIndex.set(_bsB, db[store].length - 1);
+                    }
+                    _batchTouched.push(r);
                     if (store === 'settings' && r && r.key === 'contentGate') {
                         auditContentGateChange(_exB, r, user);
                     } else if (MUTATION_AUDIT_STORES.has(store)) {
@@ -11395,7 +11857,7 @@ return json(res, 200, result);
                     if (COURSE_GATE_INVALIDATE_STORES.has(store)) courseGate.invalidate();
                     if (store === 'students' || store === 'studyCenters' || store === 'regions') invalidateCountryIndex();
                     if (store === 'settings') invalidateSettingsCache();
-                    broadcastEvent('db-change', { store });
+                    broadcastStoreSignal(store, _batchTouched, { unresolvedToAll: store !== 'students' });
                     saveDB();
                 }
                 return json(res, 200, result);
@@ -11561,6 +12023,8 @@ const LIVE_PUSH_STORES = new Set([
             }
             if (record && LIVE_PUSH_STORES.has(store)) {
                 broadcastStoreChange(store, record, action || (record._deleted ? 'delete' : 'upsert'));
+            } else if (record && LEARNER_TARGETED_STORES.has(store)) {
+                broadcastLearnerChange(store, [record], { unresolvedToAll: store !== 'students' });
             } else {
                 broadcastEvent('db-change', { store });
             }
@@ -12288,7 +12752,13 @@ if (store === 'settings' && value.key === 'assistantAccess' && !hasAdminPrivileg
                     }
                 } catch (e) { console.error('lesson drip cleanup failed:', e && e.message); }
             }
-            mutate({ [keyPath]: key, _deleted: true }, 'delete');
+            mutate({
+                [keyPath]: key, _deleted: true,
+                studentId: doomed && doomed.studentId,
+                studentPhone: doomed && doomed.studentPhone,
+                username: doomed && doomed.username,
+                userId: doomed && doomed.userId
+            }, 'delete');
             auditLog('delete', store, { key }, user && user.username);
             return json(res, 200, { ok: true, deleted: idx >= 0 });
         }
