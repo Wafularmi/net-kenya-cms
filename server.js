@@ -3880,8 +3880,8 @@ function isOpenWindowValue(value) {
     return value === true || value === 'true' || value === 1 || value === '1';
 }
 
-function filterLearnerAssessments(user, store, rows) {
-    const ctx = learnerAssessmentContext(user);
+function filterLearnerAssessments(user, store, rows, ctxIn) {
+    const ctx = ctxIn || learnerAssessmentContext(user);
     if (!ctx) return [];
     const activeCourses = new Set((db.courses || [])
         .filter(c => c && c.status !== 'inactive')
@@ -3953,7 +3953,7 @@ function filterLearnerAssessments(user, store, rows) {
 
 // Restrict which rows of a store a user may see. Students only ever see their
 // own student record and their own login record (users store).
-function filterStoreForUser(user, store, rows) {
+function filterStoreForUser(user, store, rows, opts) {
     if (user && user.role === 'student') {
         const su = user.user || {};
         const uid = String(user.username || '').trim();
@@ -3993,6 +3993,24 @@ function filterStoreForUser(user, store, rows) {
         if (store === 'courseCompletions') {
             return rows.filter(r => r && (String(r.studentId) === sid || String(r.studentId) === uid));
         }
+        if (store === 'payments') {
+            // Payments are per-learner on every read path (batch too). This was
+            // only enforced in the single-store GET handler, so /api/db/batch
+            // returned the whole payments ledger to a student Hub. Match the
+            // same linked IDs/phone used for the learner's own records.
+            const aliases = studentAliases(user);
+            aliases.add(sid); aliases.add(uid);
+            return rows.filter(r => {
+                if (!r) return false;
+                if (aliases.has(String(r.studentId))) return true;
+                if (r.studentPhone) {
+                    const sp = String(r.studentPhone).trim();
+                    if (sp === uid) return true;
+                    if (uidDigits && sp.replace(/[^0-9]/g, '').slice(-9) === uidDigits) return true;
+                }
+                return false;
+            });
+        }
         if (store === 'feeAgreements') {
             return rows.filter(r => r && (String(r.studentId) === sid || String(r.studentId) === uid));
         }
@@ -4023,7 +4041,7 @@ function filterStoreForUser(user, store, rows) {
         // see the requests that belong to them. Registrations alone were already
         // scoped above; the exam/quiz rows that feed the student screens were not.
         if (store === 'exams' || store === 'quizzes') {
-            return filterLearnerAssessments(user, store, rows);
+            return filterLearnerAssessments(user, store, rows, opts && opts.learnerCtx);
         }
     }
     // Country filtering for all authenticated users (except main admin).
@@ -11213,10 +11231,19 @@ function decodeHtmlEntities(s) {
         const names = (urlObj.searchParams.get('stores') || '').split(',').filter(Boolean);
         const result = {};
         let gateLookup = null;
+        let learnerCtx = null;
         for (const name of names) {
             if (!db[name]) db[name] = [];
             if (!canAccessStore(user, name, 'GET')) { result[name] = []; continue; }
-            let rows = filterStoreForUser(user, name, db[name]);
+            // Exams and quizzes share one learner context per batch instead of
+            // re-scanning submissions/registrations twice for the same request.
+            let rows;
+            if (user && user.role === 'student' && (name === 'exams' || name === 'quizzes')) {
+                if (!learnerCtx) learnerCtx = learnerAssessmentContext(user);
+                rows = filterStoreForUser(user, name, db[name], { learnerCtx });
+            } else {
+                rows = filterStoreForUser(user, name, db[name]);
+            }
             if (user && user.role === 'student' && COURSE_GATED_READ_STORES.has(name)) {
                 if (!gateLookup) gateLookup = courseGateLookup();
                 rows = filterCourseLockedRows(user, name, rows, gateLookup);
@@ -11518,17 +11545,9 @@ const LIVE_PUSH_STORES = new Set([
             if (store === 'audit' && results.length > 800) {
                 results = results.slice().sort((x, y) => String(y.timestamp || y.date || '').localeCompare(String(x.timestamp || x.date || ''))).slice(0, 800);
             }
-            // Students can only see their own payments
-            if (user && user.role === 'student' && store === 'payments') {
-                const sid = (user.user || {}).studentId;
-                if (sid) {
-                    results = results.filter(r => String(r.studentId) === String(sid) || String(r.studentPhone) === String(user.username));
-                } else {
-                    results = [];
-                }
-            }
-
-            // Students only see their own student/user records
+            // Students only see their own student/user records (including
+            // their own payments, handled by filterStoreForUser so the batch
+            // endpoint enforces the exact same rule).
             results = filterStoreForUser(user, store, results);
             // Locked course material is hidden from students even if they call
             // the API directly (the browser guard is only a convenience).

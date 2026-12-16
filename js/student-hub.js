@@ -184,12 +184,33 @@ function _hubSaveToLS(data) {
             waivers: data.waivers,
             events: data.events,
             studyCenters: data.studyCenters,
+            attendance: data.attendance,
+            payments: data.payments,
+            submissions: data.submissions,
+            grades: data.grades,
+            retakeRequests: data.retakeRequests,
+            seating: data.seating,
+            feeAgreements: data.feeAgreements,
             loadedAt: data.loadedAt
         };
         localStorage.setItem(_hubCacheKey(), JSON.stringify(slim));
     } catch (e) {}
 }
 
+// Everything the Overview needs is fetched in the SAME batch as the rest of
+// the Hub, instead of a second request that made the first paint wait for two
+// full round trips. These are all filtered to the learner's own rows server-side.
+const HUB_OVERVIEW_STORES = ['attendance', 'payments', 'submissions', 'grades', 'feeAgreements'];
+const HUB_FAST_STORES = ['students','courses','enrollments','alumniEnrollments','exams','examRegistrations','quizzes','lessons','notes','quizRegistrations','alumni','courseCompletions','lessonCompletions','meetings','waivers','events','retakeRequests','seating','studyCenters', ...HUB_OVERVIEW_STORES];
+const HUB_FULL_SLOW_STORES = ['students','courses','enrollments','alumniEnrollments','exams','examRegistrations','quizzes','lessons','notes','quizRegistrations','courseCompletions','lessonCompletions','meetings','waivers','events','retakeRequests','seating','studyCenters', ...HUB_OVERVIEW_STORES];
+const HUB_TINY_SLOW_STORES = ['students','courses','enrollments','lessons','notes','courseCompletions','lessonCompletions'];
+function _hubMergeBatchPreservingMissing(batch) {
+    if (!batch || !studentHubCache) return batch;
+    ['attendance','payments','retakeRequests','seating','submissions','grades','feeAgreements'].forEach(k => {
+        if (!Array.isArray(batch[k]) && studentHubCache[k] !== undefined) batch[k] = studentHubCache[k];
+    });
+    return batch;
+}
 async function loadStudentHubData(force) {
     const slow = _hubIsSlowNetwork();
     const ttl = slow ? 600000 : 90000;
@@ -203,11 +224,11 @@ async function loadStudentHubData(force) {
             }
             _hubLoadingPromise = (async () => {
                 try {
-                    const core = slow 
-                        ? ['students','courses','enrollments','lessons','notes','courseCompletions','lessonCompletions']
-                        : ['students','courses','enrollments','alumniEnrollments','exams','examRegistrations','quizzes','lessons','notes','quizRegistrations','alumni','courseCompletions','lessonCompletions','meetings','waivers','events','studyCenters'];
+                    // On a slow link show the cached Hub first and refresh only the
+                    // light stores; otherwise refresh everything in one batch.
+                    const core = slow ? HUB_TINY_SLOW_STORES : HUB_FAST_STORES;
                     const batch = await dbGetBatch(core);
-                    if (studentHubCache) Object.assign(batch, { attendance: studentHubCache.attendance, payments: studentHubCache.payments, retakeRequests: studentHubCache.retakeRequests || batch.retakeRequests, seating: studentHubCache.seating || batch.seating, submissions: studentHubCache.submissions, grades: studentHubCache.grades });
+                    _hubMergeBatchPreservingMissing(batch);
                     studentHubCache = { ...studentHubCache, ...batch, loadedAt: Date.now() };
                     try { if (typeof buildLessonCoverIndex === 'function') studentHubCache._lessonCoverIdx = buildLessonCoverIndex(studentHubCache.lessons || [], studentHubCache.lessonCompletions || []); } catch (e) {}
                     _hubSaveToLS(studentHubCache);
@@ -220,11 +241,9 @@ async function loadStudentHubData(force) {
     if (_hubLoadingPromise && !force) return _hubLoadingPromise;
     _hubLoadingPromise = (async () => {
         try {
-            const core = slow 
-                ? ['students','courses','enrollments','alumniEnrollments','exams','examRegistrations','quizzes','lessons','notes','quizRegistrations','courseCompletions','lessonCompletions','meetings','waivers','events','retakeRequests','seating','studyCenters']
-                : ['students','courses','enrollments','alumniEnrollments','exams','examRegistrations','quizzes','lessons','notes','quizRegistrations','alumni','courseCompletions','lessonCompletions','meetings','waivers','events','retakeRequests','seating','studyCenters'];
+            const core = slow ? HUB_FULL_SLOW_STORES : HUB_FAST_STORES;
             const batch = await dbGetBatch(core);
-            if (studentHubCache) Object.assign(batch, { attendance: studentHubCache.attendance, payments: studentHubCache.payments, retakeRequests: studentHubCache.retakeRequests || batch.retakeRequests, seating: studentHubCache.seating || batch.seating, submissions: studentHubCache.submissions, grades: studentHubCache.grades });
+            _hubMergeBatchPreservingMissing(batch);
             studentHubCache = { ...batch, loadedAt: Date.now() };
             try { if (typeof buildLessonCoverIndex === 'function') studentHubCache._lessonCoverIdx = buildLessonCoverIndex(studentHubCache.lessons || [], studentHubCache.lessonCompletions || []); } catch (e) {}
             _hubSaveToLS(studentHubCache);
@@ -263,6 +282,7 @@ async function hubCourseAccess(me, data) {
     });
     const finish = (res) => { window._hubCourseAccess = res; return res; };
     if (!me || !data) return finish(openAll());
+    _hubSeedCenterRegions(data);
     const courses = data.courses || [];
     // Alumni are graduates and keep lifelong access. Never gate them.
     if (_hubIsAlumni(me)) return finish(openAll());
@@ -289,7 +309,7 @@ async function hubCourseAccess(me, data) {
     const studentLocks = exempt ? {} : migrateLocks(sOv);
     let eff = { enabled: !!(gate && gate.enabled), locks: gate ? migrateLocks(gate) : {} };
     if (me.studyCenterId) {
-        if (!_hubCenterRegionCache) {
+        if (!_hubCenterRegionCache && !Array.isArray(data.studyCenters)) {
             try {
                 const centers = await dbGetAll('studyCenters').catch(()=>[]);
                 _hubCenterRegionCache = {};
@@ -357,20 +377,37 @@ async function hubCourseAccess(me, data) {
 }
 let _hubFeeGateCache = null;
 let _hubFeeGateAt = 0;
+let _hubFeeGatePromise = null;
 let _hubCenterRegionCache = null;
+function _hubSeedCenterRegions(data) {
+    const centers = data && Array.isArray(data.studyCenters) ? data.studyCenters : null;
+    if (!centers) return _hubCenterRegionCache;
+    if (!_hubCenterRegionCache) _hubCenterRegionCache = {};
+    centers.forEach(c => { if (c && c.id) _hubCenterRegionCache[c.id] = c.regionId || ''; });
+    return _hubCenterRegionCache;
+}
 async function hubFeeGateConfig() {
     if (_hubFeeGateCache && Date.now() - _hubFeeGateAt < 60000) return _hubFeeGateCache;
-    try { const r = await dbGet('settings', 'feeGate'); _hubFeeGateCache = (r && (r.value || r)) || null; }
-    catch { _hubFeeGateCache = null; }
-    try {
-        if (!_hubCenterRegionCache) {
-            const centers = await dbGetAll('studyCenters');
-            _hubCenterRegionCache = {};
-            (centers || []).forEach(c => { if (c && c.id) _hubCenterRegionCache[c.id] = c.regionId || ''; });
-        }
-    } catch {}
-    _hubFeeGateAt = Date.now();
-    return _hubFeeGateCache;
+    if (_hubFeeGatePromise) return _hubFeeGatePromise;
+    const p = (async () => {
+        try { const r = await dbGet('settings', 'feeGate'); _hubFeeGateCache = (r && (r.value || r)) || null; }
+        catch { _hubFeeGateCache = null; }
+        try {
+            // The Hub batch already carries studyCenters and seeds the map; only
+            // fall back to a direct read when a per-region fee gate needs it and
+            // no Hub batch has supplied the centers yet.
+            if (!_hubCenterRegionCache && _hubFeeGateCache && _hubFeeGateCache.mode === 'per-region') {
+                const centers = await dbGetAll('studyCenters');
+                _hubCenterRegionCache = {};
+                (centers || []).forEach(c => { if (c && c.id) _hubCenterRegionCache[c.id] = c.regionId || ''; });
+            }
+        } catch {}
+        _hubFeeGateAt = Date.now();
+        return _hubFeeGateCache;
+    })();
+    _hubFeeGatePromise = p;
+    try { return await p; }
+    finally { if (_hubFeeGatePromise === p) _hubFeeGatePromise = null; }
 }
 function hubEffectiveGate(me, gate) {
     if (!gate || typeof gate !== 'object') return null;
@@ -399,15 +436,20 @@ function hubStudentAnchor(me) {
 }
 let _hubAgreementsCache = null;
 let _hubAgreementsAt = 0;
-async function hubMyAgreement(me) {
-    if (_hubAgreementsCache && Date.now() - _hubAgreementsAt < 60000) return (_hubAgreementsCache || []).find(a => String(a.studentId) === String(me.id) && a.status === 'approved' && String(a.dueDate || '') >= new Date().toISOString().split('T')[0]) || null;
+function _hubFindAgreement(list, me) {
+    const today = new Date().toISOString().split('T')[0];
+    return (list || []).find(a => a && String(a.studentId) === String(me.id) && a.status === 'approved' && String(a.dueDate || '') >= today) || null;
+}
+async function hubMyAgreement(me, data) {
+    // The Hub batch already returns this learner's own fee agreements.
+    if (data && Array.isArray(data.feeAgreements)) return _hubFindAgreement(data.feeAgreements, me);
+    if (_hubAgreementsCache && Date.now() - _hubAgreementsAt < 60000) return _hubFindAgreement(_hubAgreementsCache, me);
     try {
         const all = await dbGetAll('feeAgreements');
         _hubAgreementsCache = all || [];
         _hubAgreementsAt = Date.now();
     } catch { _hubAgreementsCache = []; }
-    const today = new Date().toISOString().split('T')[0];
-    return (_hubAgreementsCache || []).find(a => String(a.studentId) === String(me.id) && a.status === 'approved' && String(a.dueDate || '') >= today) || null;
+    return _hubFindAgreement(_hubAgreementsCache, me);
 }
 async function hubFeeLockInfo(me, data) {
     const none = { locked: false, target: 0, paid: 0, gated: [], grace: false, dueText: '', totalFee: 0, totalPaid: 0, programBalance: 0, weekPaid: 0, weeksElapsed: 1, weeksAhead: 0, agreement: null };
@@ -415,6 +457,7 @@ async function hubFeeLockInfo(me, data) {
     // Alumni audit courses are free; course certificates/fees are handled by
     // the alumni course settings, never by the live tuition gate.
     if (_hubIsAlumni(me)) return none;
+    _hubSeedCenterRegions(data);
     const rawGate = await hubFeeGateConfig();
     const gate = hubEffectiveGate(me, rawGate);
     if (!gate || !gate.enabled || !(gate.amount > 0)) return none;
@@ -454,7 +497,7 @@ async function hubFeeLockInfo(me, data) {
     const base = { target, paid: weekPaid, totalFee, totalPaid, programBalance, weekPaid, weeksElapsed, weeksAhead, cumulativeTarget, gated, dueText, deadlineMs: deadline.getTime(), dayOff, dhh: hh || 0, dmm: mm || 0, agreement: null };
     // Valid fee agreement overrides the lock (installments / deferral until agreed date).
     try {
-        const agr = await hubMyAgreement(me);
+        const agr = await hubMyAgreement(me, data);
         if (agr) return { ...base, locked: false, grace: false, agreement: agr };
     } catch {}
     if (Date.now() < deadline.getTime()) return { ...base, locked: false, grace: true };
@@ -530,7 +573,7 @@ async function _hubLoadTabData(tab) {
     if (!studentHubCache && typeof _hubData !== 'undefined' && _hubData) studentHubCache = _hubData;
     if (!studentHubCache) return;
     const needed = [];
-    if (tab === 'overview' || !tab) { if (!studentHubCache.attendance) needed.push('attendance'); if (!studentHubCache.payments) needed.push('payments'); }
+    if (tab === 'overview' || !tab) { if (!studentHubCache.attendance) needed.push('attendance'); if (!studentHubCache.payments) needed.push('payments'); if (!studentHubCache.feeAgreements) needed.push('feeAgreements'); }
     if (tab === 'exams') { if (!studentHubCache.retakeRequests) needed.push('retakeRequests'); if (!studentHubCache.seating) needed.push('seating'); if (!studentHubCache.exams) needed.push('exams'); if (!studentHubCache.examRegistrations) needed.push('examRegistrations'); }
     if (tab === 'quizzes' || tab === 'overview' || !tab) { if (!studentHubCache.submissions) needed.push('submissions'); if (!studentHubCache.grades) needed.push('grades'); if (!studentHubCache.quizRegistrations) needed.push('quizRegistrations'); }
     // The initial batch deliberately carries note metadata only. When the
@@ -1079,6 +1122,11 @@ async function renderStudentHub(force) {
                 force = true;
             }
         } catch (e) {}
+        // These tiny settings calls do not depend on the Hub data, so start
+        // them alongside the main batch instead of after it. In-flight dedupe
+        // inside each function keeps them to one request per minute.
+        const _preMpesaTask = (typeof hubMpesaEnabled === 'function') ? hubMpesaEnabled().catch(() => false) : Promise.resolve(false);
+        const _preFeeGateTask = (typeof hubFeeGateConfig === 'function') ? hubFeeGateConfig().catch(() => null) : Promise.resolve(null);
         const data = await _hubWithTimeout(loadStudentHubData(force), 20000);
         if (_renderSeq !== _hubRenderSeq) return;
         if (!studentHubCache) studentHubCache = data;
@@ -1133,21 +1181,27 @@ async function renderStudentHub(force) {
             const navText = document.querySelector('.nav-tab[data-screen="student-hub"] .nav-text');
             if (navText && _isAlumniHub) navText.textContent = '🎓 Alumni Learning';
         } catch {}
-        // Drip, tab data, M-Pesa and the fee gate are independent. They used to
-        // run one after another, so a slow fee/agreement call could keep the
-        // whole Hub on its loading screen for 20+ seconds. Start them together.
-        const _hubMpesaTask = hubMpesaEnabled().catch(() => false);
-        const _hubFeeTask = hubFeeLockInfo(me, data).catch(() => ({ locked: false }));
+        // Seed the center -> region map from the batch we already fetched so
+        // fee-gate and course-gate checks never need another studyCenters call.
+        _hubSeedCenterRegions(data);
+        // Drip, tab data, M-Pesa and the fee gate are independent. Start them
+        // together; the overview stores are already in the main batch, so the
+        // tab task normally has nothing left to fetch. loadDripMaps shares the
+        // navigation's in-flight state sweep instead of sending a second one.
+        const _hubMpesaTask = _preMpesaTask;
+        const _hubFeeTask = (async () => { await _preFeeGateTask; return hubFeeLockInfo(me, data); })().catch(() => ({ locked: false }));
         const _hubDripTask = (async () => {
             try {
-                if (typeof loadDripMaps === 'function' && me && me.id) {
-                    await loadDripMaps(me.id);
-                    if (typeof ensureDripUnlocks === 'function') await ensureDripUnlocks(me.id);
-                }
+                if (typeof loadDripMaps === 'function' && me && me.id) await loadDripMaps(me.id);
             } catch (e) {}
         })();
         const _hubTabTask = _hubLoadTabData('overview').catch(() => {});
-        await Promise.allSettled([_hubDripTask, _hubTabTask]);
+        // Never let one stalled secondary request hold the whole Hub on its
+        // spinner. The main batch is still protected by the 20s load timeout.
+        await Promise.allSettled([
+            _withTimeout(_hubDripTask, 5000, 'Lesson unlocks'),
+            _withTimeout(_hubTabTask, 10000, 'Overview')
+        ]);
         if (_renderSeq !== _hubRenderSeq) return;
         const _dripN = (typeof _dripU !== 'undefined' && _dripU) ? Object.keys(_dripU).length : -1;
         if (_hubComputedCache && _hubComputedCache.dataVersion === studentHubCache?.loadedAt && _hubComputedCache.meId === me.id && _hubComputedCache.dripN === _dripN) {
@@ -1161,7 +1215,10 @@ async function renderStudentHub(force) {
         }
         _hubRenderedTabs = {};
         try { window._hubCourseAccess = null; } catch {}
-        const _mpesaFeeResults = await Promise.allSettled([_hubMpesaTask, _hubFeeTask]);
+        const _mpesaFeeResults = await Promise.allSettled([
+            _withTimeout(_hubMpesaTask, 5000, 'M-Pesa'),
+            _withTimeout(_hubFeeTask, 5000, 'Fee status')
+        ]);
         if (_renderSeq !== _hubRenderSeq) return;
         window._hubMpesaOn = _mpesaFeeResults[0].status === 'fulfilled' ? _mpesaFeeResults[0].value : false;
         const _prevFeeLock = window._hubFeeLock;
@@ -1507,16 +1564,23 @@ function renderHubOverview(me, myCourses, myExams, pendingQuizzes, completedQuiz
 }
 let _hubMpesaOnCache = null;
 let _hubMpesaOnAt = 0;
+let _hubMpesaPromise = null;
 let _hubNotesPreselect = null;
 async function hubMpesaEnabled() {
     if (_hubMpesaOnCache !== null && Date.now() - _hubMpesaOnAt < 60000) return _hubMpesaOnCache;
-    try {
-        const r = await dbGet('settings', 'mpesa');
-        const v = r ? (r.value || r) : null;
-        _hubMpesaOnCache = !!(v && v.payButtonEnabled);
-    } catch { _hubMpesaOnCache = false; }
-    _hubMpesaOnAt = Date.now();
-    return _hubMpesaOnCache;
+    if (_hubMpesaPromise) return _hubMpesaPromise;
+    const p = (async () => {
+        try {
+            const r = await dbGet('settings', 'mpesa');
+            const v = r ? (r.value || r) : null;
+            _hubMpesaOnCache = !!(v && v.payButtonEnabled);
+        } catch { _hubMpesaOnCache = false; }
+        _hubMpesaOnAt = Date.now();
+        return _hubMpesaOnCache;
+    })();
+    _hubMpesaPromise = p;
+    try { return await p; }
+    finally { if (_hubMpesaPromise === p) _hubMpesaPromise = null; }
 }
 function hubWaivedTotal(sid, data) {
     try { return ((data && data.waivers) || []).filter(w => String(w.studentId) === String(sid)).reduce((s, w) => s + (Number(w.amount) || 0), 0); }

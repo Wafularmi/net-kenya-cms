@@ -18991,21 +18991,33 @@ function dripRemainingText(ms) {
     const d = Math.ceil(left / 86400000);
     return d + ' day' + (d === 1 ? '' : 's');
 }
+let _dripLoadingPromise = null, _dripLoadingSid = null;
 async function loadDripMaps(sid, force) {
     if (!sid) return;
     if (!force && _dripSid === sid && _dripU && Date.now() - _dripAt < 120000) return;
+    // Navigation and the Student Hub both warm this cache. Share the request
+    // already in flight instead of firing two identical state sweeps.
+    if (_dripLoadingPromise && String(_dripLoadingSid) === String(sid)) return _dripLoadingPromise;
     _dripSid = sid; _dripU = {}; _dripC = {}; _dripPaces = {}; _dripNext = null; _dripFee = null;
-    // Authoritative source: the server sweeps the chain and returns fresh maps.
-    const data = await dripApi({ action: 'state', studentId: sid });
-    if (dripApplyMaps(data)) return;
-    // Fallback: direct store reads (keeps the offline/dev-local path usable).
-    try {
-        const u = await dbGetAll('lessonUnlocks').catch(() => []);
-        const c = await dbGetAll('lessonCompletions').catch(() => []);
-        (u || []).forEach(r => { if (String(r.studentId) === String(sid)) _dripU[r.lessonId] = r; });
-        (c || []).forEach(r => { if (String(r.studentId) === String(sid)) _dripC[r.lessonId] = r; });
-        _dripAt = Date.now();
-    } catch {}
+    const p = (async () => {
+        try {
+            // Authoritative source: the server sweeps the chain and returns fresh maps.
+            const data = await dripApi({ action: 'state', studentId: sid });
+            if (dripApplyMaps(data)) return;
+            // Fallback: direct store reads (keeps the offline/dev-local path usable).
+            try {
+                const u = await dbGetAll('lessonUnlocks').catch(() => []);
+                const c = await dbGetAll('lessonCompletions').catch(() => []);
+                (u || []).forEach(r => { if (String(r.studentId) === String(sid)) _dripU[r.lessonId] = r; });
+                (c || []).forEach(r => { if (String(r.studentId) === String(sid)) _dripC[r.lessonId] = r; });
+                _dripAt = Date.now();
+            } catch {}
+        } finally {
+            if (_dripLoadingPromise === p) { _dripLoadingPromise = null; _dripLoadingSid = null; }
+        }
+    })();
+    _dripLoadingPromise = p; _dripLoadingSid = sid;
+    return p;
 }
 // Role-aware visibility: staff see every published lesson; students need drip unlocks.
 function lessonVisible(l) {
@@ -19046,7 +19058,11 @@ async function dripFeeOk(sid) {
 // Sweeper: ask the server to grant whatever is due (chain order + per-course pace + fee gate).
 async function ensureDripUnlocks(sid, courseId) {
     if (!sid) return;
-    const data = await dripApi({ action: 'state', studentId: sid, ...(courseId ? { courseId: String(courseId) } : {}) });
+    // Without a course filter this is the same full state sweep as loadDripMaps;
+    // use that path so an in-flight Hub/navigation request is shared.
+    if (!courseId) return loadDripMaps(sid, true);
+    if (_dripLoadingPromise && String(_dripLoadingSid) === String(sid)) { try { await _dripLoadingPromise; } catch {} }
+    const data = await dripApi({ action: 'state', studentId: sid, courseId: String(courseId) });
     if (!dripApplyMaps(data)) await loadDripMaps(sid, true);
 }
 async function dripRecordRead(sid, lesson, addSecs) {
