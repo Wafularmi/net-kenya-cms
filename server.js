@@ -5766,114 +5766,124 @@ function _maiPushFinding(findings, severity, area, message, details) {
     findings.push({ severity, area, message: String(message||'').slice(0,500), details: details || {} });
 }
 // Read-only center comparison metrics. Uses existing stores only; no DB modifications.
+// Single pass over each store so the endpoint stays fast even on large datasets.
 function _calculateCenterMetrics() {
-    const students = Array.isArray(db.students) ? db.students : [];
-    const centers = Array.isArray(db.studyCenters) ? db.studyCenters : [];
-    const enrollments = Array.isArray(db.enrollments) ? db.enrollments : [];
-    const grades = Array.isArray(db.grades) ? db.grades : [];
-    const attendance = Array.isArray(db.attendance) ? db.attendance : [];
-    const courses = Array.isArray(db.courses) ? db.courses : [];
-    const courseById = new Map(); (courses||[]).forEach(c=>{ if(c&&c.id) courseById.set(String(c.id), c); });
+    const arr = (k) => (Array.isArray(db[k]) ? db[k] : []);
+    const students = arr('students');
+    const centers = arr('studyCenters');
+    const enrollments = arr('enrollments');
+    const grades = arr('grades');
+    const attendance = arr('attendance');
+    const courses = arr('courses');
 
-    // Build center list: from studyCenters store, or derived from student center/studyCenterId fields
+    const courseById = new Map();
+    for (const c of courses) { if (c && c.id != null) courseById.set(String(c.id), c); }
+
     const centerMap = new Map();
-    (centers||[]).forEach(c=>{ if(c&&c.id) centerMap.set(String(c.id), { id: c.id, name: c.name || c.id, code: c.code || c.id }); });
-    students.forEach(s=>{
-        if(!s) return;
-        const cid = s.studyCenterId || s.center || 'unknown';
-        if(!centerMap.has(String(cid))) centerMap.set(String(cid), { id: String(cid), name: String(cid), code: String(cid) });
-    });
-    const centerList = Array.from(centerMap.values());
+    for (const c of centers) {
+        if (!c || c.id == null) continue;
+        const id = String(c.id);
+        centerMap.set(id, { id, name: c.name || id, code: c.code || id });
+    }
 
-    // Index student -> center
+    const stats = new Map();
+    const ensureCenter = (id) => {
+        if (!centerMap.has(id)) centerMap.set(id, { id, name: id, code: id });
+        let s = stats.get(id);
+        if (!s) {
+            s = { studentCount: 0, enrollCount: 0, completedCount: 0, attPresent: 0, attTotal: 0, gradePass: 0, gradeTotal: 0, courses: new Map() };
+            stats.set(id, s);
+        }
+        return s;
+    };
+
+    // Map each student to their center (normalized string keys)
     const studentCenter = new Map();
-    students.forEach(s=>{ if(s&&s.id) studentCenter.set(String(s.id), s.studyCenterId || s.center || 'unknown'); });
+    for (const s of students) {
+        if (!s || s.id == null) continue;
+        const rawCenter = (s.studyCenterId != null && s.studyCenterId !== '') ? s.studyCenterId : (s.center != null && s.center !== '' ? s.center : 'unknown');
+        const centerId = String(rawCenter);
+        studentCenter.set(String(s.id), centerId);
+        ensureCenter(centerId).studentCount++;
+    }
 
-    // Index center -> student ids
-    const centerStudents = new Map();
-    centerList.forEach(c=>centerStudents.set(c.id, new Set()));
-    studentCenter.forEach((cid,sid)=>{ if(centerStudents.has(cid)) centerStudents.get(cid).add(sid); });
-
-    // Grade pass/fail per student+course
+    // Pass/fail per student+course (prefer pass) and per-center grade pass rate
     const studentCoursePass = new Map();
-    grades.forEach(g=>{
-        if(!g || !g.studentId || !g.courseId) return;
-        const key = String(g.studentId)+'|'+String(g.courseId);
+    for (const g of grades) {
+        if (!g || g.studentId == null || g.courseId == null) continue;
         const score = Number(g.score);
         const isPass = Number.isFinite(score) && score >= 50;
+        const centerId = studentCenter.get(String(g.studentId));
+        if (centerId) {
+            const st = ensureCenter(centerId);
+            st.gradeTotal++;
+            if (isPass) st.gradePass++;
+        }
+        const key = String(g.studentId) + '|' + String(g.courseId);
         const prev = studentCoursePass.get(key);
-        if(!prev || isPass) studentCoursePass.set(key, { pass: isPass, score });
-    });
+        if (prev === undefined || isPass) studentCoursePass.set(key, isPass);
+    }
 
-    // Attendance present/late per student
-    const studentAttendance = new Map();
-    attendance.forEach(a=>{
-        if(!a || !a.studentId) return;
-        const status = String(a.status || '');
-        const isPresent = status === 'present' || status === 'late';
-        const cur = studentAttendance.get(String(a.studentId)) || { present:0, total:0 };
-        cur.total++; if(isPresent) cur.present++;
-        studentAttendance.set(String(a.studentId), cur);
-    });
+    // Enrollments -> completion rate and per-course pass counts
+    for (const e of enrollments) {
+        if (!e || e.studentId == null || e.courseId == null) continue;
+        const centerId = studentCenter.get(String(e.studentId));
+        if (!centerId) continue;
+        const st = ensureCenter(centerId);
+        st.enrollCount++;
+        const courseId = String(e.courseId);
+        let cs = st.courses.get(courseId);
+        if (!cs) { cs = { total: 0, pass: 0 }; st.courses.set(courseId, cs); }
+        cs.total++;
+        if (studentCoursePass.get(String(e.studentId) + '|' + courseId) === true) {
+            st.completedCount++;
+            cs.pass++;
+        }
+    }
 
-    const centersOut = centerList.map(c=>{
-        const stuIds = centerStudents.get(c.id) || new Set();
-        const studentCount = stuIds.size;
-        // Course completion: enrollments at this center with a passing grade
-        let enrollCount = 0, completedCount = 0;
-        const courseStats = new Map();
-        enrollments.forEach(e=>{
-            if(!e || !stuIds.has(String(e.studentId))) return;
-            enrollCount++;
-            const cid = String(e.courseId);
-            if(!courseStats.has(cid)) courseStats.set(cid, { total:0, pass:0 });
-            const cs = courseStats.get(cid); cs.total++;
-            const key = String(e.studentId)+'|'+cid;
-            const gc = studentCoursePass.get(key);
-            if(gc && gc.pass) { completedCount++; cs.pass++; }
-        });
-        const courseCompletionRate = enrollCount > 0 ? Math.round((completedCount / enrollCount) * 100) : 0;
-        // Attendance rate
-        let attPresent = 0, attTotal = 0;
-        stuIds.forEach(sid=>{
-            const a = studentAttendance.get(sid);
-            if(a){ attTotal += a.total; attPresent += a.present; }
-        });
-        const attendanceRate = attTotal > 0 ? Math.round((attPresent / attTotal) * 100) : 0;
-        // Pass rate from grades
-        let gradePass = 0, gradeTotal = 0;
-        grades.forEach(g=>{
-            if(!g || !stuIds.has(String(g.studentId))) return;
-            gradeTotal++;
-            const score = Number(g.score);
-            if(Number.isFinite(score) && score >= 50) gradePass++;
-        });
-        const passRate = gradeTotal > 0 ? Math.round((gradePass / gradeTotal) * 100) : 0;
-        // Top course
+    // Attendance per center
+    for (const a of attendance) {
+        if (!a || a.studentId == null) continue;
+        const centerId = studentCenter.get(String(a.studentId));
+        if (!centerId) continue;
+        const st = ensureCenter(centerId);
+        st.attTotal++;
+        const status = String(a.status || '').toLowerCase();
+        if (status === 'present' || status === 'late') st.attPresent++;
+    }
+
+    const centersOut = [];
+    for (const [id, c] of centerMap) {
+        const st = stats.get(id) || { studentCount: 0, enrollCount: 0, completedCount: 0, attPresent: 0, attTotal: 0, gradePass: 0, gradeTotal: 0, courses: new Map() };
+        const courseCompletionRate = st.enrollCount > 0 ? Math.round((st.completedCount / st.enrollCount) * 100) : 0;
+        const attendanceRate = st.attTotal > 0 ? Math.round((st.attPresent / st.attTotal) * 100) : 0;
+        const passRate = st.gradeTotal > 0 ? Math.round((st.gradePass / st.gradeTotal) * 100) : 0;
         let topCourse = 'N/A', topRate = -1;
-        courseStats.forEach((cs,cid)=>{
-            const rate = cs.total > 0 ? (cs.pass / cs.total) : 0;
-            if(rate > topRate) { topRate = rate; const c2 = courseById.get(cid); topCourse = c2 ? (c2.name || c2.id) : cid; }
-        });
-        if(topRate < 0) topCourse = 'N/A';
-        return {
+        for (const [courseId, cs] of st.courses) {
+            const rate = cs.total > 0 ? cs.pass / cs.total : 0;
+            if (rate > topRate) {
+                topRate = rate;
+                const c2 = courseById.get(courseId);
+                topCourse = c2 ? (c2.name || c2.id) : courseId;
+            }
+        }
+        centersOut.push({
             id: c.id, name: c.name, code: c.code,
-            studentCount,
+            studentCount: st.studentCount,
             courseCompletionRate,
             attendanceRate,
             passRate,
             topCourse
-        };
-    });
+        });
+    }
 
-    // Rankings
-    const byCompletion = [...centersOut].sort((a,b)=>b.courseCompletionRate-a.courseCompletionRate);
-    const byAttendance = [...centersOut].sort((a,b)=>b.attendanceRate-a.attendanceRate);
-    const byPass = [...centersOut].sort((a,b)=>b.passRate-a.passRate);
+    const byCompletion = [...centersOut].sort((a, b) => b.courseCompletionRate - a.courseCompletionRate);
+    const byAttendance = [...centersOut].sort((a, b) => b.attendanceRate - a.attendanceRate);
+    const byPass = [...centersOut].sort((a, b) => b.passRate - a.passRate);
     const rankings = {
-        completion: byCompletion.map(c=>({ id:c.id, name:c.name, value:c.courseCompletionRate })),
-        attendance: byAttendance.map(c=>({ id:c.id, name:c.name, value:c.attendanceRate })),
-        pass: byPass.map(c=>({ id:c.id, name:c.name, value:c.passRate }))
+        completion: byCompletion.map(c => ({ id: c.id, name: c.name, value: c.courseCompletionRate })),
+        attendance: byAttendance.map(c => ({ id: c.id, name: c.name, value: c.attendanceRate })),
+        pass: byPass.map(c => ({ id: c.id, name: c.name, value: c.passRate }))
     };
 
     return { centers: centersOut, rankings };
@@ -6800,54 +6810,75 @@ async function runMaintenanceAICycle(opts) {
         await _maiYield();
 
         // --- Auto-Reminder System ---
-try {
-    // Fee payments due within 7 days
-    const fees = db.fees || [];
-    const feeDueAlerts = fees.filter(f => {
-        const dueDate = new Date(f.dueDate || '');
-        const today = new Date();
-        return dueDate && dueDate >= today && dueDate <= new Date(today.getTime() + 7 * 24 * 60 * 60 * 1000);
-    });
-    if (feeDueAlerts.length > 0) {
-        const uniqueStudents = [...new Set(feeDueAlerts.map(f => f.studentId))];
-        auditLog('reminder','fees',{ count: feeDueAlerts.length, studentIds: uniqueStudents, dueWithinDays: 7 });
-    }
+        // Read-only scans over the stores. Kept strictly linear (and bounded)
+        // so a large attendance/student collection can never stall the cycle.
+        try {
+            const nowMs = _maiNow();
+            const dayMs = 24 * 60 * 60 * 1000;
 
-    // Assignment deadlines due within 3 days
-    const assignments = db.assignments || [];
-    const deadlineAlerts = assignments.filter(a => {
-        const dueDate = new Date(a.dueDate || '');
-        const today = new Date();
-        return dueDate && dueDate >= today && dueDate <= new Date(today.getTime() + 3 * 24 * 60 * 60 * 1000);
-    });
-    if (deadlineAlerts.length > 0) {
-        const uniqueStudents = [...new Set(deadlineAlerts.map(a => a.studentId))];
-        auditLog('reminder','assignments',{ count: deadlineAlerts.length, studentIds: uniqueStudents, dueWithinDays: 3 });
-    }
+            // Fee payments due within 7 days
+            const fees = Array.isArray(db.fees) ? db.fees : [];
+            const feeCutoff = nowMs + 7 * dayMs;
+            const feeDue = [];
+            for (const f of fees) {
+                if (!f || !f.dueDate) continue;
+                const t = Date.parse(f.dueDate);
+                if (Number.isFinite(t) && t >= nowMs && t <= feeCutoff) feeDue.push(f);
+            }
+            if (feeDue.length > 0) {
+                const uniqueStudents = Array.from(new Set(feeDue.map(f => f.studentId).filter(Boolean))).slice(0, 200);
+                auditLog('reminder', 'fees', { count: feeDue.length, studentIds: uniqueStudents, dueWithinDays: 7 });
+            }
 
-    // Attendance concern: students with < 70% attendance and 5+ absences
-    const attendance = db.attendance || [];
-    const attendanceConcerns = attendance.filter(a => {
-        const aCenter = a.center || 'Unknown';
-        const studentIds = (db.students || []).filter(s => s.center === aCenter).map(s => s.id);
-        return studentIds.includes(a.studentId) && a.absences >= 5;
-    });
-    if (attendanceConcerns.length > 0) {
-        auditLog('reminder','attendance',{ count: attendanceConcerns.length, thresholdAbsences: 5, action: 'attendance follow-up recommended' });
-    }
+            // Assignment deadlines due within 3 days
+            const assignments = Array.isArray(db.assignments) ? db.assignments : [];
+            const deadlineCutoff = nowMs + 3 * dayMs;
+            const deadlineDue = [];
+            for (const a of assignments) {
+                if (!a || !a.dueDate) continue;
+                const t = Date.parse(a.dueDate);
+                if (Number.isFinite(t) && t >= nowMs && t <= deadlineCutoff) deadlineDue.push(a);
+            }
+            if (deadlineDue.length > 0) {
+                const uniqueStudents = Array.from(new Set(deadlineDue.map(a => a.studentId).filter(Boolean))).slice(0, 200);
+                auditLog('reminder', 'assignments', { count: deadlineDue.length, studentIds: uniqueStudents, dueWithinDays: 3 });
+            }
 
-    // Course completions awaiting certificate generation (> 14 days old)
-    const courseCompletions = db.courseCompletions || [];
-    const certAlerts = courseCompletions.filter(c => {
-        const completed = new Date(c.completedAt || '');
-        const today = new Date();
-        return c.completedAt && completed && today - completed >= 14 * 24 * 60 * 60 * 1000;
-    });
-    if (certAlerts.length > 0) {
-        auditLog('reminder','courseCompletions',{ count: certAlerts.length, awaitingCertificateDays: 14 });
-    }
-} catch(e) { /* reminders must not fail the maintenance AI cycle */ }
-await _maiYield();
+            // Attendance concern: students with 5+ absences and below 70% attendance.
+            // Single pass over the attendance store (no per-record student scans).
+            const attendance = Array.isArray(db.attendance) ? db.attendance : [];
+            const attStats = new Map();
+            for (const a of attendance) {
+                if (!a || a.studentId == null) continue;
+                const sid = String(a.studentId);
+                let st = attStats.get(sid);
+                if (!st) { st = { total: 0, present: 0, absent: 0 }; attStats.set(sid, st); }
+                st.total++;
+                const status = String(a.status || '').toLowerCase();
+                if (status === 'present' || status === 'late') st.present++;
+                else if (status === 'absent') st.absent++;
+            }
+            let attendanceConcernCount = 0;
+            for (const st of attStats.values()) {
+                if (st.absent >= 5 && st.total > 0 && (st.present / st.total) < 0.7) attendanceConcernCount++;
+            }
+            if (attendanceConcernCount > 0) {
+                auditLog('reminder', 'attendance', { count: attendanceConcernCount, thresholdAbsences: 5, action: 'attendance follow-up recommended' });
+            }
+
+            // Course completions awaiting certificate generation (> 14 days old)
+            const courseCompletions = Array.isArray(db.courseCompletions) ? db.courseCompletions : [];
+            let certAlertCount = 0;
+            for (const c of courseCompletions) {
+                if (!c || !c.completedAt) continue;
+                const t = Date.parse(c.completedAt);
+                if (Number.isFinite(t) && (nowMs - t) >= 14 * dayMs) certAlertCount++;
+            }
+            if (certAlertCount > 0) {
+                auditLog('reminder', 'courseCompletions', { count: certAlertCount, awaitingCertificateDays: 14 });
+            }
+        } catch (e) { /* reminders must not fail the maintenance AI cycle */ }
+        await _maiYield();
 
         // --- Speed/DB size signals (lightweight, no load tests) ---
         try {
