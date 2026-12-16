@@ -3806,10 +3806,60 @@ function learnerAssessmentContext(user) {
 }
 function assessmentInLearnerScope(ctx, rec) {
     if (!ctx || !rec) return false;
-    if (rec.studyCenterId && (!ctx.centerId || String(rec.studyCenterId) !== ctx.centerId)) return false;
-    if (rec.regionId && (!ctx.regionId || String(rec.regionId) !== ctx.regionId)) return false;
-    if (rec.country && (!ctx.country || String(rec.country) !== ctx.country)) return false;
+    const recId = String(rec.id || '');
+    // Owner/admin region + centre scope. Existing registrations, submissions,
+    // retakes and per-student centre overrides always keep their access so no
+    // learner loses a paper that was already granted to them.
+    const ov = (rec.centerAccessOverrides && typeof rec.centerAccessOverrides === 'object') ? rec.centerAccessOverrides : {};
+    const student = ctx.student || {};
+    const keys = [ctx.studentId, student.id, student.studentId, student.admissionNumber].filter(Boolean).map(String);
+    const overrideAllowed = keys.some(k => ov[k] === true);
+    const scopedBypass = overrideAllowed
+        || (ctx.examRegIds && ctx.examRegIds.has(recId))
+        || (ctx.quizRegIds && ctx.quizRegIds.has(recId))
+        || (ctx.submittedIds && ctx.submittedIds.has(recId))
+        || (ctx.retakeExamIds && ctx.retakeExamIds.has(recId))
+        || (ctx.approvedSuppExamIds && ctx.approvedSuppExamIds.has(recId));
+    if (rec.country && (!ctx.country || String(rec.country) !== String(ctx.country))) return false;
+    if (!scopedBypass) {
+        if (rec.studyCenterId && (!ctx.centerId || String(rec.studyCenterId) !== String(ctx.centerId))) return false;
+        const regionIds = new Set();
+        if (rec.regionId) regionIds.add(String(rec.regionId));
+        if (Array.isArray(rec.regionIds)) rec.regionIds.forEach(r => { if (r) regionIds.add(String(r)); });
+        if (regionIds.size && (!ctx.regionId || !regionIds.has(String(ctx.regionId)))) return false;
+        const mode = String(rec.centerScopeMode || 'all').toLowerCase();
+        const scopeIds = Array.isArray(rec.centerScopeIds) ? rec.centerScopeIds.map(String).filter(Boolean) : [];
+        if (scopeIds.length) {
+            const myCenter = String(ctx.centerId || '');
+            if (mode === 'include' && (!myCenter || !scopeIds.includes(myCenter))) return false;
+            if (mode === 'exclude' && myCenter && scopeIds.includes(myCenter)) return false;
+        }
+    }
     return true;
+}
+// Server-side scope enforcement for learner writes: a submission, exam
+// registration or quiz registration must belong to an assessment the learner
+// can actually access (region + centre scope). Staff writes are unaffected.
+function studentScopedAssessmentError(user, store, rec) {
+    if (!user || user.role !== 'student' || !rec) return null;
+    if (store !== 'submissions' && store !== 'examRegistrations' && store !== 'quizRegistrations') return null;
+    const ctx = learnerAssessmentContext(user);
+    if (!ctx) return 'Your session is not linked to a student record';
+    let target = null;
+    if (store === 'submissions') {
+        const ids = [rec.quizId, rec.examId].filter(Boolean).map(String);
+        target = (db.exams || []).find(e => e && (ids.includes(String(e.id)) || (e.linkedQuizId && ids.includes(String(e.linkedQuizId))))) || null;
+        if (!target) target = (db.quizzes || []).find(q => q && ids.includes(String(q.id))) || null;
+    } else if (store === 'examRegistrations') {
+        target = (db.exams || []).find(e => e && String(e.id) === String(rec.examId)) || null;
+    } else {
+        target = (db.quizzes || []).find(q => q && String(q.id) === String(rec.quizId)) || null;
+        if (!target) target = (db.exams || []).find(e => e && String(e.linkedQuizId || '') === String(rec.quizId)) || null;
+    }
+    if (target && !assessmentInLearnerScope(ctx, target)) {
+        return 'This assessment is not available for your region or study center.';
+    }
+    return null;
 }
 function isScheduledLearnerAssessment(rec) {
     // opensAt/closesAt is just the availability window of an ordinary course
@@ -3847,10 +3897,15 @@ function filterLearnerAssessments(user, store, rows) {
         // never bypass the approved retake grant that makes it available.
         if (store === 'exams' && isSupplementary && !ctx.approvedSuppExamIds.has(id)) return false;
 
+        // Resolve region/centre scope before the enrolment and open-window
+        // shortcuts: a scoped exam must not leak to another region or centre
+        // just because its window is currently open.
+        const scopeOk = assessmentInLearnerScope(ctx, rec);
+
         // Open-ended or currently-open exams are published to every student,
         // even without an active enrolment. This keeps an open paper usable
         // when an imported student has no course-enrolment row.
-        if (store === 'exams' && isOpenWindowValue(rec.openWindow)) return true;
+        if (scopeOk && store === 'exams' && isOpenWindowValue(rec.openWindow)) return true;
         if (store === 'exams') {
             try {
                 const now = Date.now();
@@ -3861,14 +3916,14 @@ function filterLearnerAssessments(user, store, rows) {
                     if (!isNaN(start.getTime()) && rec.date && rec.time) {
                         const durMins = (rec.durationDays || 0) * 1440 + (rec.durationHours || 0) * 60 + (rec.durationMinutes || 0) + (rec.timeLimitDays || 0) * 1440 + (rec.timeLimitHours || 0) * 60 + (rec.timeLimitMinutes || 0) || parseInt(rec.duration || rec.timeLimit || 0) || 0;
                         const close = durMins > 0 ? start.getTime() + durMins * 60000 : start.getTime() + 4 * 86400000;
-                        if (now >= start.getTime() && now <= close) return true;
+                        if (now >= start.getTime() && now <= close && scopeOk) return true;
                     }
                 }
             } catch (e) {}
         }
 
         if (!activeCourses.has(String(rec.courseId))) return false;
-        if (!assessmentInLearnerScope(ctx, rec)) return false;
+        if (!scopeOk) return false;
 
         if (store === 'exams') {
             // The exam catalogue is shared with learners so they can see every
@@ -11707,6 +11762,8 @@ const parsed = JSON.parse(body);
                     // sequence gate (or an explicit override) has locked.
                     const _gatePut = courseGateWriteDenied(user, store, toStore, null);
                     if (_gatePut) return json(res, 403, { error: _gatePut, code: 'course_locked' });
+                    const _scopeGuardPut = studentScopedAssessmentError(user, store, toStore);
+                    if (_scopeGuardPut) return json(res, 403, { error: _scopeGuardPut });
                     // A student may only record a grade that the SERVER scored.
                     // The submitted answers are re-marked here against the answer
                     // key, so a tampered client cannot award itself marks.
@@ -12020,6 +12077,8 @@ if (store === 'settings' && value.key === 'assistantAccess' && !hasAdminPrivileg
                     if (_scAdd) return json(res, 403, { error: _scAdd });
                     const _gateAdd = courseGateWriteDenied(user, store, toStore, null);
                     if (_gateAdd) return json(res, 403, { error: _gateAdd, code: 'course_locked' });
+                    const _scopeGuardAdd = studentScopedAssessmentError(user, store, toStore);
+                    if (_scopeGuardAdd) return json(res, 403, { error: _scopeGuardAdd });
                     preserveDocIdentity(store, toStore, null);
                     if (store === 'studyCenters') {
                         const _dupCode = studyCenterCodeConflict(toStore);

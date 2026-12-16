@@ -844,19 +844,41 @@ function isStudentCourseworkQuiz(rec) {
 }
 function assessmentInStudentScope(rec, student, centers) {
     if (!rec || !student) return false;
+    const ov = (rec.centerAccessOverrides && typeof rec.centerAccessOverrides === 'object') ? rec.centerAccessOverrides : {};
+    const sids = [student.id, student.studentId, student.admissionNumber].filter(Boolean).map(String);
+    if (sids.some(k => ov[k] === true)) return true;
     const myCenterId = String(student.studyCenterId || '');
     const center = (centers || []).find(c => c && String(c.id) === myCenterId) || null;
     const myRegionId = String((center && center.regionId) || student.regionId || '');
     const myCountry = String(student.country || (center && center.country) || '');
     if (rec.studyCenterId && (!myCenterId || String(rec.studyCenterId) !== myCenterId)) return false;
-    if (rec.regionId && (!myRegionId || String(rec.regionId) !== myRegionId)) return false;
+    const regionIds = new Set();
+    if (rec.regionId) regionIds.add(String(rec.regionId));
+    if (Array.isArray(rec.regionIds)) rec.regionIds.forEach(r => { if (r) regionIds.add(String(r)); });
+    if (regionIds.size && (!myRegionId || !regionIds.has(myRegionId))) return false;
     if (rec.country && (!myCountry || String(rec.country) !== myCountry)) return false;
+    const mode = String(rec.centerScopeMode || 'all').toLowerCase();
+    const scopeIds = Array.isArray(rec.centerScopeIds) ? rec.centerScopeIds.map(String).filter(Boolean) : [];
+    if (scopeIds.length) {
+        if (mode === 'include' && (!myCenterId || !scopeIds.includes(myCenterId))) return false;
+        if (mode === 'exclude' && myCenterId && scopeIds.includes(myCenterId)) return false;
+    }
     return true;
+}
+function assessmentRegisteredAccess(rec, kind, ctx) {
+    if (!rec || !ctx) return false;
+    const id = String(rec.id);
+    const sets = kind === 'exam'
+        ? [ctx.examRegIds, ctx.quizRegIds, ctx.submittedIds, ctx.retakeExamIds]
+        : [ctx.quizRegIds, ctx.examRegIds, ctx.submittedIds, ctx.retakeExamIds];
+    return sets.some(set => set && set.has(id));
 }
 function canStudentAccessAssessment(rec, kind, ctx) {
     if (!rec || !ctx || !ctx.student) return false;
     if (rec.published === false) return false;
-    if (rec.ungated === true) return true;
+    if (rec.ungated === true) {
+        return assessmentRegisteredAccess(rec, kind, ctx) || assessmentInStudentScope(rec, ctx.student, ctx.centers || []);
+    }
     const exType = String(rec.type || rec.assessmentType || '').toLowerCase();
     if (kind === 'exam' && rec.courseId && exType !== 'supplementary') {
         try {
@@ -883,7 +905,7 @@ function canStudentAccessAssessment(rec, kind, ctx) {
         } catch (e) {}
     }
     if (exType !== 'supplementary' && (rec.openWindow === true || (rec.date && rec.time))) {
-        return true;
+        return assessmentRegisteredAccess(rec, kind, ctx) || assessmentInStudentScope(rec, ctx.student, ctx.centers || []);
     }
     // Open-ended exams are published to every student and can be sat any time
     // until switched back to Draft — no enrollment/registration/scope gate.
@@ -901,7 +923,7 @@ function canStudentAccessAssessment(rec, kind, ctx) {
     let isOpenNow = false;
     if (kind === 'exam' && String(rec.type || '').toLowerCase() !== 'supplementary') { try { const w = assessmentWindow(rec); isOpenNow = !!w && !w.closed && !w.notYetOpen; } catch {} }
     if (!isOpenNow && !isRegistered && (!ctx.courseIds || !ctx.courseIds.has(String(rec.courseId)))) return false;
-    if (!isOpenNow && !assessmentInStudentScope(rec, ctx.student, ctx.centers || [])) {
+    if (!assessmentInStudentScope(rec, ctx.student, ctx.centers || [])) {
         if (!isRegistered) return false;
     }
     const id = String(rec.id);
@@ -8584,6 +8606,31 @@ function applyLiveRecord(store, record, action) {
     else list.push(record);
     return true;
 }
+function examScopeLabel(rec, centers, regions) {
+    if (!rec) return '';
+    const regionIds = new Set();
+    if (rec.regionId) regionIds.add(String(rec.regionId));
+    if (Array.isArray(rec.regionIds)) rec.regionIds.forEach(r => { if (r) regionIds.add(String(r)); });
+    const regs = [];
+    regionIds.forEach(id => {
+        const r = (regions || []).find(x => x && String(x.id) === String(id));
+        regs.push(r ? (r.name || id) : id);
+    });
+    const mode = String(rec.centerScopeMode || 'all').toLowerCase();
+    const scopeIds = Array.isArray(rec.centerScopeIds) ? rec.centerScopeIds.map(String).filter(Boolean) : [];
+    const names = scopeIds.map(id => {
+        const c = (centers || []).find(x => x && String(x.id) === String(id));
+        return c ? (c.name || c.code || id) : id;
+    });
+    let centerText = 'All centers';
+    if (mode === 'include') centerText = names.length ? 'Only ' + names.join(', ') : 'No centers selected';
+    else if (mode === 'exclude') centerText = names.length ? 'All except ' + names.join(', ') : 'All centers';
+    else if (rec.studyCenterId) {
+        const c = (centers || []).find(x => x && String(x.id) === String(rec.studyCenterId));
+        centerText = (c && c.name) || String(rec.studyCenterId);
+    }
+    return (regs.length ? 'Region: ' + regs.join(', ') : 'All regions') + ' · ' + centerText;
+}
 async function renderExams(opts) {
     try { renderQuizExamManager(); } catch (e) {}
     const currentUser = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
@@ -8597,7 +8644,7 @@ async function renderExams(opts) {
     let batch = (opts && opts.fromCache) ? _examsLiveCache : null;
     if (!batch) {
         const stores = ['exams', 'courses', 'enrollments', 'examRegistrations', 'retakeRequests'];
-        if (!isStudentUser) stores.push('staff');
+        if (!isStudentUser) stores.push('staff', 'regions');
         batch = await dbGetBatch(stores).catch(() => ({}));
         _examsLiveCache = {
             exams: batch.exams || [],
@@ -8606,6 +8653,7 @@ async function renderExams(opts) {
             examRegistrations: batch.examRegistrations || [],
             retakeRequests: batch.retakeRequests || [],
             staff: batch.staff || [],
+            regions: batch.regions || [],
             centers: await getCenters(),
             loadedAt: Date.now()
         };
@@ -8619,6 +8667,7 @@ async function renderExams(opts) {
     // unconditionally threw and aborted the whole student exam list, so only
     // staff load it - and never let it break the render.
     const staff = batch.staff || [];
+    const regions = batch.regions || [];
     const centers = batch.centers || await getCenters();
     // 'all' means every semester. A student has no way of knowing which
     // semester an exam belongs to, so the default view must not hide it.
@@ -8682,7 +8731,6 @@ async function renderExams(opts) {
             const ids = [e.id, e.linkedQuizId].filter(Boolean).map(String);
             return mySubmissions.some(s => ids.includes(String(s.quizId)) || ids.includes(String(s.examId)));
         };
-        const myCenterId = String((me && me.studyCenterId) || '');
         const sorted = exams.filter(e => {
             if (!semMatches(e)) return false;
             const interaction = hasExamInteraction(e);
@@ -8690,11 +8738,9 @@ async function renderExams(opts) {
             if (_seqLockedCourses.has(String(e.courseId)) && !interaction && e.ungated !== true) return false;
             const exType = String(e.type || e.assessmentType || '').toLowerCase();
             const isPastExam = !e.openWindow && e.date && e.date < today;
-            if (e.studyCenterId && myCenterId && String(e.studyCenterId) !== myCenterId) {
-                const ov = e.centerAccessOverrides || {};
-                const allowed = ov[String(studentId)] === true || ov[String(me && me.id)] === true || myRegExamIds.has(String(e.id));
-                if (!allowed && !interaction) return false;
-            }
+            const _ov = e.centerAccessOverrides || {};
+            const _scopeBypass = _ov[String(studentId)] === true || _ov[String(me && me.id)] === true || myRegExamIds.has(String(e.id)) || interaction;
+            if (!_scopeBypass && !assessmentInStudentScope(e, me, centers)) return false;
             if (exType !== 'supplementary' && (e.openWindow || (e.date && e.time))) {
                 if (!inactiveCourseIds.has(e.courseId) || interaction) return true;
             }
@@ -8835,12 +8881,12 @@ async function renderExams(opts) {
         document.getElementById('exams-body').innerHTML = filtered.map(e => {
             const course = courses.find(c => c.id === e.courseId);
             const invigilator = staff.find(s => s.id === e.invigilatorId);
-            const center = centers.find(x => x.id === e.studyCenterId);
+            const scopeText = examScopeLabel(e, centers, regions);
             const examRegs = registrations.filter(r => r.examId === e.id);
             const pub = e.published !== false;
             const isScheduled = !!(e.date && e.time) || !!e.openWindow;
             const openFlag = e.openWindow ? `<span class="badge badge-success">Open</span> ` : '';
-            return `<tr><td><b>${(e.title || course?.code || e.courseId)}</b><br><span style="font-size:11px;color:var(--text-muted);">${course ? course.name : ''}</span>${center ? `<br><span style="font-size:10px;color:var(--accent);">${center.name}</span>` : ''}</td><td>${isScheduled ? (e.openWindow ? `${openFlag}<span style="font-size:10px;color:var(--text-muted);">open-ended</span>` : formatDate(e.date)) : `<span class="badge badge-warning">⏳ Not scheduled</span>`}</td><td>${e.openWindow ? '—' : (isScheduled ? e.time : '--')}</td><td>${e.venue || '--'}</td><td>${examRegs.length}</td><td>${invigilator ? invigilator.name : '--'}</td><td><span class="badge badge-${pub ? 'success' : 'secondary'}" style="cursor:pointer;" onclick="toggleExamPublished('${e.id}')">${pub ? 'Published' : 'Draft'}</span></td><td><button class="btn ${isScheduled ? 'btn-outline' : 'btn-primary'} btn-sm" onclick="showExamSchedule('${e.id}')">${isScheduled ? 'Reschedule' : '📅 Schedule'}</button> <button class="btn btn-outline btn-sm" onclick="showExamForm('${e.id}')">Edit</button> <button class="btn btn-outline btn-sm" onclick="showExamRegistration('${e.id}')">Reg</button> <button class="btn btn-outline btn-sm" onclick="showExamResults('${e.id}')">Results</button> <button class="btn btn-warning btn-sm" onclick="showExamNotify('${e.id}')">Notify</button> <button class="btn btn-danger btn-sm" onclick="deleteExam('${e.id}')">Del</button></td></tr>`;
+            return `<tr><td><b>${(e.title || course?.code || e.courseId)}</b><br><span style="font-size:11px;color:var(--text-muted);">${course ? course.name : ''}</span>${scopeText ? `<br><span style="font-size:10px;color:var(--accent);">🎯 ${escapeHtml(scopeText)}</span>` : ''}</td><td>${isScheduled ? (e.openWindow ? `${openFlag}<span style="font-size:10px;color:var(--text-muted);">open-ended</span>` : formatDate(e.date)) : `<span class="badge badge-warning">⏳ Not scheduled</span>`}</td><td>${e.openWindow ? '—' : (isScheduled ? e.time : '--')}</td><td>${e.venue || '--'}</td><td>${examRegs.length}</td><td>${invigilator ? invigilator.name : '--'}</td><td><span class="badge badge-${pub ? 'success' : 'secondary'}" style="cursor:pointer;" onclick="toggleExamPublished('${e.id}')">${pub ? 'Published' : 'Draft'}</span></td><td><button class="btn ${isScheduled ? 'btn-outline' : 'btn-primary'} btn-sm" onclick="showExamSchedule('${e.id}')">${isScheduled ? 'Reschedule' : '📅 Schedule'}</button> <button class="btn btn-outline btn-sm" onclick="showExamForm('${e.id}')">Edit</button> <button class="btn btn-outline btn-sm" onclick="showExamRegistration('${e.id}')">Reg</button> <button class="btn btn-outline btn-sm" onclick="showExamResults('${e.id}')">Results</button> <button class="btn btn-warning btn-sm" onclick="showExamNotify('${e.id}')">Notify</button> <button class="btn btn-danger btn-sm" onclick="deleteExam('${e.id}')">Del</button></td></tr>`;
         }).join('') || '<tr><td colspan="8" style="text-align:center;padding:40px;color:var(--text-muted);">No exams here yet. Click "+ Set Exam" to set the exam paper, then use "Schedule" to give it a date, time and venue.</td></tr>';
         renderRetakeRequests();
     }
@@ -8988,6 +9034,21 @@ async function showExamForm(exam = null) {
     const courses = await dbGetAll('courses');
     const staff = await dbGetAll('staff');
     const centers = await getCenters();
+    const regions = await dbGetAll('regions').catch(() => []);
+    const _cuScope = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
+    const canScope = typeof isAdminPrivileged === 'function' ? isAdminPrivileged(_cuScope) : !!(_cuScope && (_cuScope.isOwner || _cuScope.role === 'admin' || _cuScope.role === 'owner'));
+    const initRegionIds = new Set(Array.isArray(exam && exam.regionIds) ? exam.regionIds.map(String) : (exam && exam.regionId ? [String(exam.regionId)] : []));
+    let initCenterMode = 'all';
+    let initCenterIds = [];
+    if (exam && (exam.centerScopeMode || (Array.isArray(exam.centerScopeIds) && exam.centerScopeIds.length))) {
+        initCenterMode = String(exam.centerScopeMode || 'all').toLowerCase();
+        if (!['all', 'include', 'exclude'].includes(initCenterMode)) initCenterMode = 'all';
+        initCenterIds = Array.isArray(exam.centerScopeIds) ? exam.centerScopeIds.map(String) : [];
+    } else if (exam && exam.studyCenterId) {
+        initCenterMode = 'include';
+        initCenterIds = [String(exam.studyCenterId)];
+    }
+    const initCenterSet = new Set(initCenterIds);
     const semester = document.getElementById('exam-semester').value;
     const questions = await dbGetAll('questionBank');
     const selQ = (exam && exam.questionIds) ? exam.questionIds : [];
@@ -9039,8 +9100,30 @@ async function showExamForm(exam = null) {
   <input type="checkbox" id="exam-open-window" ${exam && exam.openWindow ? 'checked' : ''} style="width:16px;height:16px;margin-top:2px;">
   <label for="exam-open-window" style="cursor:pointer;margin:0;"><b>Open-ended (no time limit)</b><br><span style="font-size:11px;color:var(--text-muted);">Published + open = every enrolled student can sit it any time until you set it back to Draft.</span></label>
 </div>
-<div class="form-group" style="margin-bottom:0;"><label>Study Center</label><select id="exam-center"><option value="">All Centers</option>${centers.map(c => `<option value="${c.id}" ${exam && exam.studyCenterId === c.id ? 'selected' : ''}>${c.name} (${c.code})</option>`).join('')}</select><div style="font-size:10px;color:var(--text-muted);">Can also be set when you schedule the exam</div></div>`;
+${canScope ? `<div id="exam-scope-admin" style="padding:12px;background:var(--bg-input);border:1px solid var(--border);border-radius:8px;margin-bottom:12px;">
+  <div style="font-size:12px;font-weight:700;color:var(--accent);margin-bottom:8px;">🎯 Target Scope <span style="font-weight:400;color:var(--text-muted);">(owner/admin only)</span></div>
+  <div class="form-group"><label>Regions <span style="font-weight:400;font-size:10px;color:var(--text-muted);">(none checked = all regions)</span></label>
+    <div id="exam-region-checks" style="display:flex;flex-wrap:wrap;gap:6px 14px;max-height:120px;overflow:auto;padding:6px;background:var(--bg-card,var(--bg-input));border:1px solid var(--border);border-radius:6px;">
+      ${regions.length ? regions.map(r => `<label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer;"><input type="checkbox" class="exam-region-check" value="${escapeHtml(r.id)}" data-name="${escapeHtml(r.name || r.id)}" ${initRegionIds.has(String(r.id)) ? 'checked' : ''} onchange="onExamScopeChange()"> ${escapeHtml(r.name || r.id)}</label>`).join('') : '<span style="font-size:11px;color:var(--text-muted);">No regions defined yet.</span>'}
+    </div>
+  </div>
+  <div class="form-group"><label>Center Scope</label>
+    <select id="exam-center-mode" onchange="onExamScopeChange()">
+      <option value="all" ${initCenterMode === 'all' ? 'selected' : ''}>All centers in the selected region(s)</option>
+      <option value="include" ${initCenterMode === 'include' ? 'selected' : ''}>Only selected centers (include)</option>
+      <option value="exclude" ${initCenterMode === 'exclude' ? 'selected' : ''}>All except selected centers (exclude)</option>
+    </select>
+  </div>
+  <div class="form-group" id="exam-center-picker-wrap" style="${initCenterMode === 'all' ? 'display:none;' : ''}">
+    <label>Select Centers <span id="exam-center-picker-hint" style="font-weight:400;font-size:10px;color:var(--text-muted);"></span></label>
+    <div id="exam-center-checks" style="max-height:170px;overflow:auto;padding:6px;background:var(--bg-card,var(--bg-input));border:1px solid var(--border);border-radius:6px;">
+      ${centers.length ? centers.map(c => `<label class="exam-center-row" data-region="${escapeHtml(c.regionId || '')}" style="display:flex;align-items:center;gap:6px;padding:3px 0;font-size:12px;cursor:pointer;"><input type="checkbox" class="exam-center-check" value="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name || c.code || c.id)}" ${initCenterSet.has(String(c.id)) ? 'checked' : ''} onchange="onExamScopeChange()"> ${escapeHtml(c.name || c.id)} ${c.code ? `<span style="color:var(--text-muted);">(${escapeHtml(c.code)})</span>` : ''}</label>`).join('') : '<span style="font-size:11px;color:var(--text-muted);">No study centers defined yet.</span>'}
+    </div>
+  </div>
+  <div id="exam-scope-summary" style="font-size:11px;color:var(--text-muted);margin-top:4px;"></div>
+</div>` : `<div class="form-group" style="margin-bottom:0;"><label>Study Center</label><select id="exam-center"><option value="">All Centers</option>${centers.map(c => `<option value="${c.id}" ${exam && exam.studyCenterId === c.id ? 'selected' : ''}>${c.name} (${c.code})</option>`).join('')}</select><div style="font-size:10px;color:var(--text-muted);">Can also be set when you schedule the exam</div></div>`}`;
     showModal(exam ? 'Edit Exam' : 'Set Exam', content, `<button class="btn btn-primary" onclick="saveExam()">${exam ? 'Save Changes' : 'Set Exam'}</button>`);
+    if (canScope) onExamScopeChange();
     document.getElementById('exam-published')?.addEventListener('change', function() {
         const lbl = document.getElementById('exam-pub-label');
         const bg = this.parentElement.querySelector('span');
@@ -9049,6 +9132,47 @@ async function showExamForm(exam = null) {
         else { lbl.textContent = 'Draft'; lbl.style.color = '#64748b'; bg.style.backgroundColor = '#64748b'; dot.style.left = '2px'; }
     });
     onExamCourseChange(null, selQ);
+}
+function onExamScopeChange() {
+    const modeEl = document.getElementById('exam-center-mode');
+    if (!modeEl) return;
+    const mode = modeEl.value || 'all';
+    const selRegions = new Set(Array.from(document.querySelectorAll('.exam-region-check:checked')).map(cb => String(cb.value)));
+    const checksWrap = document.getElementById('exam-center-checks');
+    if (checksWrap) {
+        const key = Array.from(selRegions).sort().join(',');
+        const changed = checksWrap.dataset.regionKey !== undefined && checksWrap.dataset.regionKey !== key;
+        checksWrap.dataset.regionKey = key;
+        checksWrap.querySelectorAll('.exam-center-row').forEach(row => {
+            const rid = String(row.dataset.region || '');
+            const visible = selRegions.size === 0 || selRegions.has(rid);
+            row.style.display = visible ? '' : 'none';
+            if (changed && !visible) {
+                const cb = row.querySelector('.exam-center-check');
+                if (cb) cb.checked = false;
+            }
+        });
+    }
+    const wrap = document.getElementById('exam-center-picker-wrap');
+    if (wrap) wrap.style.display = mode === 'all' ? 'none' : '';
+    const hint = document.getElementById('exam-center-picker-hint');
+    if (hint) hint.textContent = mode === 'include' ? '(only checked centers can see/sit this exam)' : mode === 'exclude' ? '(checked centers are excluded from this exam)' : '';
+    const sum = document.getElementById('exam-scope-summary');
+    if (sum) {
+        const regNames = Array.from(document.querySelectorAll('.exam-region-check:checked')).map(cb => cb.dataset.name || cb.value);
+        let centerNames = [];
+        if (mode !== 'all') {
+            centerNames = Array.from(document.querySelectorAll('.exam-center-check:checked')).filter(cb => {
+                const row = cb.closest('.exam-center-row');
+                return !row || row.style.display !== 'none';
+            }).map(cb => cb.dataset.name || cb.value);
+        }
+        let txt = '🎯 ' + (regNames.length ? 'Region(s): ' + regNames.join(', ') : 'All regions');
+        if (mode === 'include') txt += ' · Only: ' + (centerNames.length ? centerNames.join(', ') : 'no centers selected (exam hidden from everyone)');
+        else if (mode === 'exclude') txt += ' · All centers except: ' + (centerNames.length ? centerNames.join(', ') : 'none');
+        else txt += ' · All centers';
+        sum.textContent = txt;
+    }
 }
 async function onExamCourseChange(selectedLessonId, selectedIds) {
     const courseId = document.getElementById('exam-course').value;
@@ -9124,7 +9248,42 @@ async function saveExam() {
             }
         } catch (e) {}
     }
-    const exam = { id, courseId, studyCenterId: document.getElementById('exam-center').value, date, time,
+    const _cuSave = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
+    const _canScope = typeof isAdminPrivileged === 'function' ? isAdminPrivileged(_cuSave) : !!(_cuSave && (_cuSave.isOwner || _cuSave.role === 'admin' || _cuSave.role === 'owner'));
+    let studyCenterId = '';
+    let regionId = '';
+    let regionIds = [];
+    let centerScopeMode = 'all';
+    let centerScopeIds = [];
+    if (_canScope && document.getElementById('exam-center-mode')) {
+        regionIds = Array.from(document.querySelectorAll('.exam-region-check:checked')).map(cb => String(cb.value)).filter(Boolean);
+        centerScopeMode = document.getElementById('exam-center-mode').value || 'all';
+        if (!['all', 'include', 'exclude'].includes(centerScopeMode)) centerScopeMode = 'all';
+        if (centerScopeMode !== 'all') {
+            centerScopeIds = Array.from(document.querySelectorAll('.exam-center-check:checked')).filter(cb => {
+                const row = cb.closest('.exam-center-row');
+                return !row || row.style.display !== 'none';
+            }).map(cb => String(cb.value)).filter(Boolean);
+        }
+        if (centerScopeMode === 'include' && !centerScopeIds.length) {
+            return showToast('Select at least one center to include, or choose All centers.', { type: 'danger' });
+        }
+        if (centerScopeMode === 'include' && centerScopeIds.length === 1) studyCenterId = centerScopeIds[0];
+        regionId = regionIds.length === 1 ? regionIds[0] : '';
+    } else {
+        const _centerEl = document.getElementById('exam-center');
+        regionIds = existing && Array.isArray(existing.regionIds) ? existing.regionIds : (existing && existing.regionId ? [String(existing.regionId)] : []);
+        regionId = existing && existing.regionId ? existing.regionId : '';
+        const _hasNewScope = existing && (existing.centerScopeMode === 'include' || existing.centerScopeMode === 'exclude' || (Array.isArray(existing.centerScopeIds) && existing.centerScopeIds.length));
+        if (_hasNewScope) {
+            centerScopeMode = existing.centerScopeMode || 'all';
+            centerScopeIds = Array.isArray(existing.centerScopeIds) ? existing.centerScopeIds : [];
+            studyCenterId = existing.studyCenterId || '';
+        } else {
+            studyCenterId = _centerEl ? _centerEl.value : '';
+        }
+    }
+    const exam = { id, courseId, studyCenterId, regionId, regionIds, centerScopeMode, centerScopeIds, date, time,
         opensAt: (document.getElementById('exam-opens') || {}).value || date || '',
         closesAt: (document.getElementById('exam-closes') || {}).value || '',
         venue, invigilatorId: document.getElementById('exam-invigilator').value, type: document.getElementById('exam-type').value, durationDays: parseInt(document.getElementById('exam-duration-days')?.value) || 0, durationHours: parseInt(document.getElementById('exam-duration-hours')?.value) || 0, durationMinutes: parseInt(document.getElementById('exam-duration-mins')?.value) || 0, duration: (parseInt(document.getElementById('exam-duration-days')?.value)||0)*24*60 + (parseInt(document.getElementById('exam-duration-hours')?.value)||0)*60 + (parseInt(document.getElementById('exam-duration-mins')?.value)||0) || 180, passMark: parseInt(document.getElementById('exam-pass').value) || 50, maxRetakes: Math.max(1, Math.min(10, parseInt((document.getElementById('exam-attempts') || {}).value) || 1)), totalMarks: parseInt(document.getElementById('exam-total-marks').value) || 100, questionIds, title: document.getElementById('exam-title').value.trim(), semester: (function () { const v = document.getElementById('exam-semester').value; return (v === 'all' || !v) ? String(existing ? existing.semester : 4) : v; })(), published: document.getElementById('exam-published').checked, openWindow: !!(document.getElementById('exam-open-window') || {}).checked, ungated: !!(document.getElementById('exam-ungated') || {}).checked, scheduled, createdAt: existing ? existing.createdAt : new Date().toISOString(), updatedAt: new Date().toISOString(), centerAccessOverrides: existing && existing.centerAccessOverrides ? existing.centerAccessOverrides : undefined };
@@ -9140,6 +9299,10 @@ async function showExamSchedule(examId) {
     const staff = await dbGetAll('staff');
     const centers = await getCenters();
     const course = await dbGet('courses', exam.courseId);
+    const _cuSched = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
+    const canScopeSched = typeof isAdminPrivileged === 'function' ? isAdminPrivileged(_cuSched) : !!(_cuSched && (_cuSched.isOwner || _cuSched.role === 'admin' || _cuSched.role === 'owner'));
+    const schedRegions = canScopeSched ? await dbGetAll('regions').catch(() => []) : [];
+    const schedScopeText = canScopeSched ? examScopeLabel(exam, centers, schedRegions) : '';
     const content = `
   <div style="font-size:12px;color:var(--text-muted);margin-bottom:12px;"><b style="color:var(--text-primary);">${escapeHtml(exam.title || (course ? course.name : 'Exam'))}</b> &mdash; ${escapeHtml(exam.type || 'midterm')} &middot; ${(exam.questionIds || []).length} questions</div>
   <div class="form-group" style="display:flex;align-items:flex-start;gap:8px;padding:10px;background:var(--bg-input);border:1px solid var(--border);border-radius:8px;margin-bottom:8px;">
@@ -9160,7 +9323,7 @@ async function showExamSchedule(examId) {
   <div class="form-group"><label>Venue</label><input type="text" id="exs-venue" value="${exam.venue || ''}" placeholder="Hall A"></div>
   <div class="form-row">
     <div class="form-group"><label>Invigilator</label><select id="exs-invigilator"><option value="">Unassigned</option>${staff.map(s => `<option value="${s.id}" ${exam.invigilatorId === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}</select></div>
-    <div class="form-group"><label>Study Center</label><select id="exs-center"><option value="">All Centers</option>${centers.map(c => `<option value="${c.id}" ${exam.studyCenterId === c.id ? 'selected' : ''}>${escapeHtml(c.name)} (${escapeHtml(c.code || '')})</option>`).join('')}</select></div>
+    ${canScopeSched ? `<div class="form-group"><label>Target Scope</label><div style="padding:8px 10px;background:var(--bg-input);border:1px solid var(--border);border-radius:6px;font-size:12px;">🎯 ${escapeHtml(schedScopeText)}</div><div style="font-size:10px;color:var(--text-muted);margin-top:3px;">Region and center scope is managed in Edit Exam.</div></div>` : `<div class="form-group"><label>Study Center</label><select id="exs-center"><option value="">All Centers</option>${centers.map(c => `<option value="${c.id}" ${exam.studyCenterId === c.id ? 'selected' : ''}>${escapeHtml(c.name)} (${escapeHtml(c.code || '')})</option>`).join('')}</select></div>`}
   </div>
   <div class="form-group" style="display:flex;align-items:center;gap:8px;">
     <input type="checkbox" id="exs-publish" ${exam.published !== false ? 'checked' : ''}>
@@ -9191,7 +9354,8 @@ async function saveExamSchedule(examId) {
     exam.time = openWindow ? (time || '') : time;
     exam.venue = document.getElementById('exs-venue').value.trim();
     exam.invigilatorId = document.getElementById('exs-invigilator').value;
-    exam.studyCenterId = document.getElementById('exs-center').value;
+    const _exsCenterEl = document.getElementById('exs-center');
+    if (_exsCenterEl) exam.studyCenterId = _exsCenterEl.value;
     exam.published = document.getElementById('exs-publish').checked;
     exam.openWindow = openWindow;
     exam.ungated = !!document.getElementById('exs-ungated')?.checked;
@@ -9366,20 +9530,25 @@ async function showExamRegistration(examId) {
     const exam = await dbGet('exams', examId);
     if (!exam) return;
     const course = await dbGet('courses', exam.courseId);
-    const [students, centers, regs, enrollments] = await Promise.all([dbGetAll('students'), getCenters(), dbGetAll('examRegistrations').then(r=>r.filter(x=>x.examId===examId)), dbGetAll('enrollments')]);
+    const [students, centers, regs, enrollments, regions] = await Promise.all([dbGetAll('students'), getCenters(), dbGetAll('examRegistrations').then(r=>r.filter(x=>x.examId===examId)), dbGetAll('enrollments'), dbGetAll('regions').catch(() => [])]);
     const regIds = new Set(regs.map(r => r.studentId));
     const activeStudents = students.filter(s => s.status === 'active');
     const centerOpts = centers.map(c => `<option value="${c.id}" ${exam.studyCenterId === c.id ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('');
     const currentUser = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
     const canOverrideCenter = !!(currentUser && (currentUser.isOwner || currentUser.role === 'admin' || currentUser.role === 'owner'));
     const overrides = exam.centerAccessOverrides || {};
+    const _regScopeIds = Array.isArray(exam.regionIds) ? exam.regionIds.filter(Boolean) : [];
+    const _centerScopeIds = Array.isArray(exam.centerScopeIds) ? exam.centerScopeIds.filter(Boolean) : [];
+    const _hasScope = !!(exam.studyCenterId || exam.regionId || _regScopeIds.length || (exam.centerScopeMode !== 'all' && _centerScopeIds.length));
+    const _scopeLabel = examScopeLabel(exam, centers, regions);
     let mismatchHtml = '';
-    if (exam.studyCenterId && canOverrideCenter) {
-        const enrolledMismatched = activeStudents.filter(s => enrollments.some(e => String(e.courseId) === String(exam.courseId) && String(e.studentId) === String(s.id)) && s.studyCenterId && s.studyCenterId !== exam.studyCenterId);
+    if (_hasScope && canOverrideCenter) {
+        const _examNoOverride = Object.assign({}, exam, { centerAccessOverrides: {} });
+        const enrolledMismatched = activeStudents.filter(s => enrollments.some(e => String(e.courseId) === String(exam.courseId) && String(e.studentId) === String(s.id)) && !assessmentInStudentScope(_examNoOverride, s, centers));
         if (enrolledMismatched.length) {
             mismatchHtml = `<div style="margin:12px 0;padding:12px;border:1px solid #f59e0b;background:rgba(245,158,11,0.08);border-radius:8px;">
-                <div style="font-weight:700;color:#92400e;margin-bottom:6px;">⚠️ Study center mismatch (enrolled, different center)</div>
-                <div style="font-size:11px;color:var(--text-muted);margin-bottom:8px;">Exam is restricted to a specific center. These students are enrolled in the relevant course but in a different study center. Owner/admin can allow or disallow each student to register/take this published exam.</div>
+                <div style="font-weight:700;color:#92400e;margin-bottom:6px;">⚠️ Outside exam target scope (enrolled)</div>
+                <div style="font-size:11px;color:var(--text-muted);margin-bottom:8px;">Exam is scoped to a region and/or center selection. These students are enrolled in this course but outside that target scope. Owner/admin can allow or disallow each student to register/take this published exam.</div>
                 <div style="max-height:220px;overflow-y:auto;"><table class="data-table"><thead><tr><th>Student</th><th>Center</th><th>Access</th></tr></thead><tbody>
                 ${enrolledMismatched.map(s => {
                     const allowed = overrides[String(s.id)] === true;
@@ -9388,7 +9557,7 @@ async function showExamRegistration(examId) {
                 </tbody></table></div></div>`;
         }
     }
-    let html = `<div style="margin-bottom:12px;"><b>${course ? course.name : exam.courseId}</b> — ${formatDate(exam.date)} ${exam.time}${exam.studyCenterId ? ` <span class="badge badge-info" style="font-size:10px;">Center: ${escapeHtml((centers.find(c=>c.id===exam.studyCenterId)||{}).name||exam.studyCenterId)}</span>` : ' <span class="badge badge-success" style="font-size:10px;">All study centers</span>'}</div>
+    let html = `<div style="margin-bottom:12px;"><b>${course ? course.name : exam.courseId}</b> — ${formatDate(exam.date)} ${exam.time} <span class="badge badge-info" style="font-size:10px;">🎯 ${escapeHtml(_scopeLabel)}</span></div>
         ${mismatchHtml}
         <div class="form-group"><label>Filter by Center</label><select id="exam-reg-center" onchange="examRegCenterFilter('${examId}')"><option value="">All Centers</option>${centerOpts}</select></div>
         <div id="exam-reg-section"><div class="form-group"><label>Add Student</label><select id="exam-reg-student"><option value="">Select student...</option>${activeStudents.filter(s=>!regIds.has(s.id)).map(s=>`<option value="${s.id}">${escapeHtml(s.name)} (${s.admissionNumber||s.id})${s.studyCenterId?` - ${escapeHtml(centers.find(x=>x.id===s.studyCenterId)?.name||'')}`:''}</option>`).join('')}</select> <button class="btn btn-primary btn-sm" onclick="addExamRegistration('${examId}')" style="margin-top:4px;">+ Add</button></div>
@@ -9413,7 +9582,7 @@ async function toggleExamCenterOverride(examId, studentId, allow) {
     exam.updatedAt = new Date().toISOString();
     await dbPut('exams', exam);
     logAudit(allow ? 'updated' : 'updated', 'exam', { id: examId, centerAccessOverride: { studentId, allow } });
-    showToast(allow ? 'Student allowed to access this exam despite center mismatch' : 'Center mismatch access removed', { type: 'success' });
+    showToast(allow ? 'Student allowed to access this exam despite region/center scope' : 'Region/center scope access removed', { type: 'success' });
     showExamRegistration(examId);
 }
 async function notifyExamStudent(examId, studentId) {
@@ -9542,6 +9711,14 @@ async function startExam(examId) {
     const _win = assessmentWindow(exam);
     if (_win.closed) return showToast('⏰ This exam closed on ' + _win.closesAt + (_win.closesAtISO ? ' at ' + _win.closesAtISO.slice(11, 16) : '') + ' and is no longer available.', { type: 'warning', duration: 6000 });
     if (_win.notYetOpen) return showToast('🔒 This exam opens on ' + _win.opensAt + (_win.startTime ? ' at ' + _win.startTime : '') + '.', { type: 'warning', duration: 6000 });
+    if (currentUser.role === 'student') {
+        try {
+            const [stuAll, centersAll, regsAll] = await Promise.all([dbGetAll('students'), getCenters(), dbGetAll('examRegistrations')]);
+            const meStu = findStudentForCurrentUser(stuAll, currentUser) || stuAll.find(s => String(s.id) === String(studentId));
+            const myReg = regsAll.some(r => r && String(r.examId) === String(examId) && [String(meStu && meStu.id), String(studentId), String(currentUser.username || '')].includes(String(r.studentId)));
+            if (meStu && !myReg && !assessmentInStudentScope(exam, meStu, centersAll)) return showToast('This exam is not available for your region or study center.', { type: 'warning', duration: 6000 });
+        } catch (e) {}
+    }
     // Course-sequence gate (transcript order, combination completion) - outer gate; drip-per-lesson still applies within.
     if (currentUser.role === 'student' && exam.courseId && exam.ungated !== true && typeof checkStudentCourseSequenceAccess === 'function') {
         try { const seq = await checkStudentCourseSequenceAccess(studentId, exam.courseId); if (!seq.ok) return studentCourseLockedToast(seq); } catch(e){}
@@ -20806,7 +20983,13 @@ async function saveQuiz() {
             questionIds, date: (prior && prior.date) || '', time: (prior && prior.time) || '',
             opensAt: (prior && (prior.opensAt || prior.date)) || '', closesAt: (prior && prior.closesAt) || '',
             venue: (prior && prior.venue) || '', invigilatorId: (prior && prior.invigilatorId) || '',
-            studyCenterId: (prior && prior.studyCenterId) || '', semester: (prior && prior.semester) || 4,
+            studyCenterId: (prior && prior.studyCenterId) || '',
+            regionId: (prior && prior.regionId) || '',
+            regionIds: (prior && Array.isArray(prior.regionIds)) ? prior.regionIds : [],
+            centerScopeMode: (prior && prior.centerScopeMode) || 'all',
+            centerScopeIds: (prior && Array.isArray(prior.centerScopeIds)) ? prior.centerScopeIds : [],
+            centerAccessOverrides: (prior && prior.centerAccessOverrides) || undefined,
+            semester: (prior && prior.semester) || 4,
             published: prior ? prior.published !== false : true,
             createdAt: prior ? prior.createdAt : new Date().toISOString(), updatedAt: new Date().toISOString()
         };

@@ -183,6 +183,7 @@ function _hubSaveToLS(data) {
             meetings: data.meetings,
             waivers: data.waivers,
             events: data.events,
+            studyCenters: data.studyCenters,
             loadedAt: data.loadedAt
         };
         localStorage.setItem(_hubCacheKey(), JSON.stringify(slim));
@@ -204,7 +205,7 @@ async function loadStudentHubData(force) {
                 try {
                     const core = slow 
                         ? ['students','courses','enrollments','lessons','notes','courseCompletions','lessonCompletions']
-                        : ['students','courses','enrollments','alumniEnrollments','exams','examRegistrations','quizzes','lessons','notes','quizRegistrations','alumni','courseCompletions','lessonCompletions','meetings','waivers','events'];
+                        : ['students','courses','enrollments','alumniEnrollments','exams','examRegistrations','quizzes','lessons','notes','quizRegistrations','alumni','courseCompletions','lessonCompletions','meetings','waivers','events','studyCenters'];
                     const batch = await dbGetBatch(core);
                     if (studentHubCache) Object.assign(batch, { attendance: studentHubCache.attendance, payments: studentHubCache.payments, retakeRequests: studentHubCache.retakeRequests || batch.retakeRequests, seating: studentHubCache.seating || batch.seating, submissions: studentHubCache.submissions, grades: studentHubCache.grades });
                     studentHubCache = { ...studentHubCache, ...batch, loadedAt: Date.now() };
@@ -220,8 +221,8 @@ async function loadStudentHubData(force) {
     _hubLoadingPromise = (async () => {
         try {
             const core = slow 
-                ? ['students','courses','enrollments','alumniEnrollments','exams','examRegistrations','quizzes','lessons','notes','quizRegistrations','courseCompletions','lessonCompletions','meetings','waivers','events','retakeRequests','seating']
-                : ['students','courses','enrollments','alumniEnrollments','exams','examRegistrations','quizzes','lessons','notes','quizRegistrations','alumni','courseCompletions','lessonCompletions','meetings','waivers','events','retakeRequests','seating'];
+                ? ['students','courses','enrollments','alumniEnrollments','exams','examRegistrations','quizzes','lessons','notes','quizRegistrations','courseCompletions','lessonCompletions','meetings','waivers','events','retakeRequests','seating','studyCenters']
+                : ['students','courses','enrollments','alumniEnrollments','exams','examRegistrations','quizzes','lessons','notes','quizRegistrations','alumni','courseCompletions','lessonCompletions','meetings','waivers','events','retakeRequests','seating','studyCenters'];
             const batch = await dbGetBatch(core);
             if (studentHubCache) Object.assign(batch, { attendance: studentHubCache.attendance, payments: studentHubCache.payments, retakeRequests: studentHubCache.retakeRequests || batch.retakeRequests, seating: studentHubCache.seating || batch.seating, submissions: studentHubCache.submissions, grades: studentHubCache.grades });
             studentHubCache = { ...batch, loadedAt: Date.now() };
@@ -653,6 +654,45 @@ function hubLiveBanner(c) {
     return '';
 }
 
+function _hubExamScopeAllowed(e, me, data) {
+    if (!e || !me) return false;
+    const currentUser = (function () { try { return JSON.parse(sessionStorage.getItem('currentUser') || '{}'); } catch (err) { return {}; } })();
+    const alumniRecord = me._alumniRecord || {};
+    const ids = new Set([me.id, me.studentId, me.admissionNumber, me.phone, me.email,
+        currentUser.username, currentUser.studentId, currentUser.alumniId,
+        alumniRecord.id, alumniRecord.studentId].filter(Boolean).map(String));
+    const ov = (e.centerAccessOverrides && typeof e.centerAccessOverrides === 'object') ? e.centerAccessOverrides : {};
+    if (Array.from(ids).some(id => ov[id] === true)) return true;
+    const regs = (data && data.examRegistrations) || [];
+    if (regs.some(r => r && ids.has(String(r.studentId)) && String(r.examId) === String(e.id))) return true;
+    const subs = (data && data.submissions) || [];
+    const linked = [String(e.id), e.linkedQuizId ? String(e.linkedQuizId) : ''].filter(Boolean);
+    if (subs.some(s => s && ids.has(String(s.studentId)) && (linked.includes(String(s.quizId)) || linked.includes(String(s.examId))))) return true;
+    const retakes = (data && data.retakeRequests) || [];
+    if (retakes.some(r => r && ids.has(String(r.studentId)) && r.status !== 'rejected' && (String(r.examId) === String(e.id) || String(r.supplementaryExamId) === String(e.id)))) return true;
+    const myCenterId = String(me.studyCenterId || '');
+    let myRegionId = String(me.regionId || '');
+    if (!myRegionId && myCenterId) {
+        const centers = (data && (data.studyCenters || data.centers)) || [];
+        const c = centers.find(x => x && String(x.id) === myCenterId);
+        if (c) myRegionId = String(c.regionId || '');
+        else if (typeof _hubCenterRegionCache !== 'undefined' && _hubCenterRegionCache && _hubCenterRegionCache[myCenterId]) myRegionId = String(_hubCenterRegionCache[myCenterId] || '');
+    }
+    const myCountry = String(me.country || '');
+    if (e.country && myCountry && String(e.country) !== myCountry) return false;
+    if (e.studyCenterId && String(e.studyCenterId) !== myCenterId) return false;
+    const regionIds = new Set();
+    if (e.regionId) regionIds.add(String(e.regionId));
+    if (Array.isArray(e.regionIds)) e.regionIds.forEach(r => { if (r) regionIds.add(String(r)); });
+    if (regionIds.size && myRegionId && !regionIds.has(myRegionId)) return false;
+    const mode = String(e.centerScopeMode || 'all').toLowerCase();
+    const scopeIds = Array.isArray(e.centerScopeIds) ? e.centerScopeIds.map(String).filter(Boolean) : [];
+    if (scopeIds.length) {
+        if (mode === 'include' && (!myCenterId || !scopeIds.includes(myCenterId))) return false;
+        if (mode === 'exclude' && myCenterId && scopeIds.includes(myCenterId)) return false;
+    }
+    return true;
+}
 function _hubBuildComputed(data, me) {
     const studentId = me.id;
     const currentUser = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
@@ -708,13 +748,12 @@ function _hubBuildComputed(data, me) {
         // every learner must still see the full published exam catalogue.
         // Like Quizzes tab: keep cards/information even after exam is unpublished, if student has interaction.
         if (e.published === false && !hasExamInteraction(e)) return false;
-        // All study centers (no exam center) => all enrolled students. Center-specific + mismatch
-        // requires owner/admin override (centerAccessOverrides) or existing registration.
-        if (e.studyCenterId && me.studyCenterId && e.studyCenterId !== me.studyCenterId) {
-            const ov = e.centerAccessOverrides || {};
-            const allowed = allStudentIds.some(id => ov[String(id)] === true) || myRegExamIds.has(String(e.id));
-            if (!allowed) return false;
-        }
+        // Published exams are already scoped by the server to the learner's
+        // region and study centre. Mirror the same rules client-side (including
+        // owner/admin centre include/exclude lists) so live updates and cached
+        // rows never leak an out-of-scope exam; existing registrations,
+        // submissions, retakes and per-student overrides keep their access.
+        if (!_hubExamScopeAllowed(e, me, data)) return false;
         if (e.type === 'supplementary') return myRegExamIds.has(String(e.id)) || mySuppRelevantIds.has(String(e.id));
         return true;
     });
@@ -1221,11 +1260,11 @@ async function renderStudentHub(force) {
             const examRegIds = new Set((fb.examRegistrations || []).filter(r => String(r.studentId) === String(me?.id || '')).map(r => r.examId));
             const upcomingExams = (fb.exams || []).filter(e => {
                 if (!e || e.published === false) return false;
+                if (!_hubExamScopeAllowed(e, me, fb)) return false;
                 const exType = String(e.type || e.assessmentType || '').toLowerCase();
                 if (exType === 'supplementary') {
                     const appr = new Set((fb.retakeRequests||[]).filter(r => allStudentIds.has(String(r.studentId)) && r.status === 'approved').map(r => String(r.supplementaryExamId) || String(r.examId)));
                     if (!appr.has(String(e.id))) return false;
-                    if (me?.studyCenterId && e.studyCenterId && e.studyCenterId !== me.studyCenterId) return false;
                     if (!(e.openWindow || (e.date && e.time))) {
                         try { const w = (typeof assessmentWindow === 'function' ? assessmentWindow(e) : null); if (w && w.closed) return false; } catch {}
                         return true;
@@ -1233,10 +1272,8 @@ async function renderStudentHub(force) {
                     return true;
                 }
                 if (e.openWindow || (e.date && e.time)) {
-                    if (me?.studyCenterId && e.studyCenterId && e.studyCenterId !== me.studyCenterId) return false;
                     return true;
                 }
-                if (me?.studyCenterId && e.studyCenterId && e.studyCenterId !== me.studyCenterId) return false;
                 try { const w = (typeof assessmentWindow === 'function' ? assessmentWindow(e) : null); if (w && w.closed) return false; } catch {}
                 return true;
             }).sort((a, b) => (a.date || '').localeCompare(b.date || '')).slice(0, 10);
