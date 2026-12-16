@@ -3503,7 +3503,7 @@ function publicSettingsView(rows) {
 const STUDENT_SETTING_KEYS = new Set([
     'branding', 'academic', 'contentGate', 'feeGate', 'feeRules', 'mpesa',
     'maintenance', 'documentGenFlags', 'diplomaPdfConfig',
-    'completionPdfConfig', 'sessionSecurity'
+    'completionPdfConfig', 'sessionSecurity', 'announcementBanner'
 ]);
 
 // Return the student-safe projection of settings rows. Branding loses the
@@ -3527,6 +3527,18 @@ function studentSettingsView(user, rows) {
         if (r.key === 'sessionSecurity') {
             const mins = Math.max(1, Math.min(1440, Math.round(Number(v && v.idleMinutes) || 30)));
             out.push({ key: 'sessionSecurity', value: { idleMinutes: mins } });
+            return;
+        }
+        if (r.key === 'announcementBanner') {
+            // The student banner only needs timing. Never forward arbitrary
+            // future fields or staff metadata from this settings record.
+            const dsRaw = Number(v && v.displaySeconds);
+            const ds = Number.isFinite(dsRaw) && dsRaw > 0 ? Math.max(2, Math.min(120, Math.round(dsRaw))) : 8;
+            const ivRaw = v && v.intervalSeconds;
+            const ivNum = Number(ivRaw);
+            const iv = (ivRaw === undefined || ivRaw === null || ivRaw === '' || !Number.isFinite(ivNum))
+                ? 300 : Math.max(0, Math.min(86400, Math.round(ivNum)));
+            out.push({ key: 'announcementBanner', value: { displaySeconds: ds, intervalSeconds: iv } });
             return;
         }
         if (r.key === 'contentGate') {
@@ -8208,7 +8220,7 @@ function handleAPI(req, res) {
     // GET /api/certificates/archive/meta — preview of what would be archived
     if (parts.length === 4 && parts[1] === 'certificates' && parts[2] === 'archive' && parts[3] === 'meta' && req.method === 'GET') {
         const authUser = getRequestUser(req);
-        if (!authUser || !authUser.isOwner) return json(res, 403, { error: 'Owner access required' });
+        if (!authUser || !isOwnerUser(authUser)) return json(res, 403, { error: 'Owner access required' });
         const files = listCertDocFiles();
         const total = files.reduce((a, f) => a + f.size, 0);
         return json(res, 200, {
@@ -8222,7 +8234,7 @@ function handleAPI(req, res) {
     // base64 NDJSON, for download and off-volume storage (e.g. Pinnacle).
     if (parts.length === 3 && parts[1] === 'certificates' && parts[2] === 'archive' && req.method === 'GET') {
         const authUser = getRequestUser(req);
-        if (!authUser || !authUser.isOwner) return json(res, 403, { error: 'Owner access required' });
+        if (!authUser || !isOwnerUser(authUser)) return json(res, 403, { error: 'Owner access required' });
         const files = listCertDocFiles();
         const ts = new Date().toISOString().replace(/[:.]/g, '-');
         const downloadName = `certificates-archive-${ts}.ndjson`;
@@ -8266,7 +8278,7 @@ function handleAPI(req, res) {
     // their DB records. Certificates only - nothing else is touched.
     if (parts.length === 3 && parts[1] === 'certificates' && parts[2] === 'restore' && req.method === 'POST') {
         const authUser = getRequestUser(req);
-        if (!authUser || !authUser.isOwner) return json(res, 403, { error: 'Owner access required' });
+        if (!authUser || !isOwnerUser(authUser)) return json(res, 403, { error: 'Owner access required' });
         let body = '';
         req.on('data', c => { body += c; if (body.length > 600 * 1024 * 1024) { try { req.socket.destroy(); } catch {} } });
         req.on('end', () => {
@@ -11332,6 +11344,18 @@ return json(res, 200, result);
                     sanitizeBodyFields(r, 20000, isDocStore ? ['content'] : (store === 'settings' ? brandingImageKeys(rec) : null));
                     const pk = r[keyPath];
                     if (pk === undefined || pk === null) { result.errors.push({ error: 'Missing key field "' + keyPath + '"' }); continue; }
+                    // Batch writes must obey the same per-settings-key rules as
+                    // PUT/POST /api/db/settings/:key. Otherwise an overall admin
+                    // could silently overwrite the owner's tab map or another
+                    // privileged key by routing it through /api/db/batch.
+                    if (store === 'settings') {
+                        if (r.key === 'maintenance' && !hasAdminPrivileges(user)) { result.errors.push({ key: pk, error: 'Only administrators can change maintenance mode' }); continue; }
+                        if (r.key === 'sessionSecurity' && !isOwnerOrAdminUser(user)) { result.errors.push({ key: pk, error: 'Only administrators can change session security' }); continue; }
+                        if (r.key === 'assistantAccess' && !hasAdminPrivileges(user)) { result.errors.push({ key: pk, error: 'Only administrators can change assistant access' }); continue; }
+                        if ((r.key === 'diplomaPdfConfig' || r.key === 'completionPdfConfig') && !hasAdminPrivileges(user)) { result.errors.push({ key: pk, error: 'Only the owner or an administrator can change official document templates and signatures' }); continue; }
+                        if (r.key === 'adminAccess' && !isOwnerUser(user)) { result.errors.push({ key: pk, error: 'Only the owner can change which tabs the administrator may open' }); continue; }
+                        if (r.key === 'owner' && !isOwnerUser(user)) { result.errors.push({ key: pk, error: 'Only the owner can change the owner account' }); continue; }
+                    }
                     const _exB = db[store].find(x => x[keyPath] === pk) || null;
                     preserveDocIdentity(store, r, _exB);
                     const _scB = scopeWrite(user, store, r, _exB);
@@ -11455,7 +11479,8 @@ return json(res, 200, result);
             (hasAdminPrivileges(user) && !isOwnerUser(user) && key === 'adminAccess')
         );
         const settingsReadExempt = req.method === 'GET' && store === 'settings' && (
-            key === 'branding' || key === 'academic' || ownAccessRead ||
+            key === 'branding' || key === 'academic' ||
+            (key === 'announcementBanner' && user && user.role === 'student') || ownAccessRead ||
             (certCapableRead && (key === 'completionPdfConfig' || key === 'diplomaPdfConfig' || key === 'documentGenFlags'))
         );
         if (!studentSelfTerms && !settingsReadExempt && !canAccessStore(user, store, req.method)) {
@@ -12159,6 +12184,7 @@ if (store === 'settings' && value.key === 'assistantAccess' && !hasAdminPrivileg
         // DELETE /api/db/:store  â€” clear entire store
         if (req.method === 'DELETE' && !key) {
             if (!canDeleteData(user)) return json(res, 403, { error: 'Only the owner or an administrator can delete data' });
+            if (store === 'settings' && !isOwnerUser(user)) return json(res, 403, { error: 'Only the owner can clear settings' });
             const before = db[store].length;
             db[store] = [];
             if (isLogStore(store)) clearLogArchive(store);
@@ -12169,6 +12195,9 @@ if (store === 'settings' && value.key === 'assistantAccess' && !hasAdminPrivileg
 
         // DELETE /api/db/:store/:key  â€” remove single record
         if (req.method === 'DELETE' && key) {
+            if (store === 'settings' && (key === 'adminAccess' || key === 'owner') && !isOwnerUser(user)) {
+                return json(res, 403, { error: key === 'adminAccess' ? 'Only the owner can change which tabs the administrator may open' : 'Only the owner can change the owner account' });
+            }
             const idx = db[store].findIndex(r => String(r[keyPath]) === key);
             const doomed = idx >= 0 ? db[store][idx] : null;
             if (doomed && (store === 'transcriptVerifications' || (store === 'certificates' && (doomed.type === 'transcript' || doomed.type === 'final-transcript'))) && !isOwnerOrAdminUser(user)) {

@@ -2735,10 +2735,17 @@ window.viewMaintenanceAIRepairProposal = viewMaintenanceAIRepairProposal;
 const _ANN_SETTINGS_KEY = 'announcementBanner';
 let _annTimer = null;
 let _annHideTimer = null;
+let _annInitialTimers = false;
 let _annQueue = [];
 let _annIndex = 0;
 
 function _annEsc(v){ return String(v==null?'':v).replace(/[&<>"']/g, c=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c])); }
+function _annSettingNumber(raw, fallback, min, max) {
+    if (raw === undefined || raw === null || raw === '') return fallback;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
+}
 
 async function loadAnnouncementBannerSettings() {
     try {
@@ -2746,8 +2753,8 @@ async function loadAnnouncementBannerSettings() {
         const v = rec && rec.value ? rec.value : (rec || {});
         const ds = document.getElementById('ann-display-seconds');
         const is = document.getElementById('ann-interval-seconds');
-        if (ds) ds.value = Math.max(2, Number(v.displaySeconds) || 8);
-        if (is) is.value = Math.max(0, Number(v.intervalSeconds) != null ? Number(v.intervalSeconds) : 300);
+        if (ds) ds.value = Math.round(_annSettingNumber(v.displaySeconds, 8, 2, 120));
+        if (is) is.value = Math.round(_annSettingNumber(v.intervalSeconds, 300, 0, 86400));
     } catch (e) {}
 }
 
@@ -2935,10 +2942,21 @@ async function _getStudentAnnouncementContext() {
         if (!cu || !cu.username || !isStudent) return null; // show to students
         let me = cu;
         try { if (typeof _hubGetMe === 'function') me = _hubGetMe() || cu; } catch(e){}
-        try { if ((!me || (!me.studyCenterId && !me.id)) && typeof dbGetAll === 'function') {
+        // The session/hub profile can be a fallback stub with no centre/region;
+        // resolve the real student row before deciding whether the banner is
+        // targeted to a study centre or region.
+        try { if ((!me || !me.studyCenterId || !me.regionId) && typeof dbGetAll === 'function') {
             const students = await dbGetAll('students').catch(()=>[]);
-            const found = (students||[]).find(s => [s.id,s.admissionNumber,s.phone,s.email].filter(Boolean).map(String).some(v => [cu.username,cu.studentId,cu.admissionNumber].filter(Boolean).map(String).includes(v)));
-            if (found) me = Object.assign({}, found, cu);
+            const lookup = [cu.username, cu.studentId, cu.admissionNumber, cu.id].filter(Boolean).map(String);
+            const found = (students||[]).find(s => [s.id,s.admissionNumber,s.phone,s.email].filter(Boolean).map(String).some(v => lookup.includes(v)));
+            if (found) {
+                const prev = me || {};
+                me = Object.assign({}, found, cu, {
+                    id: found.id || prev.id || cu.id,
+                    studyCenterId: found.studyCenterId || prev.studyCenterId || cu.studyCenterId || '',
+                    regionId: found.regionId || prev.regionId || cu.regionId || ''
+                });
+            }
         }} catch(e){}
         let studyCenterId = String((me && me.studyCenterId) || cu.studyCenterId || '');
         let regionId = String((me && me.regionId) || cu.regionId || '');
@@ -3031,8 +3049,8 @@ async function _tickAnnouncementBanner() {
         if (!ctx) return;
         const [settingsRec, anns] = await Promise.all([dbGet('settings', _ANN_SETTINGS_KEY).catch(()=>null), dbGetAll('announcements').catch(()=>[])]);
         const v = settingsRec && settingsRec.value ? settingsRec.value : (settingsRec || {});
-        const displaySeconds = Math.max(2, Number(v.displaySeconds) || 8);
-        const intervalSeconds = Math.max(0, Number(v.intervalSeconds) != null ? Number(v.intervalSeconds) : 300);
+        const displaySeconds = _annSettingNumber(v.displaySeconds, 8, 2, 120);
+        const intervalSeconds = _annSettingNumber(v.intervalSeconds, 300, 0, 86400);
         const now = Date.now();
         if (intervalSeconds > 0) {
             const last = Number(sessionStorage.getItem('annBannerLastShown') || 0);
@@ -3060,9 +3078,12 @@ async function _tickAnnouncementBanner() {
 
 function startAnnouncementBanner() {
     try {
-        // initial delay to avoid fighting with login/render
-        setTimeout(() => { _tickAnnouncementBanner(); }, 1500);
-        setTimeout(() => { _tickAnnouncementBanner(); }, 5000);
+        // initial delay to avoid fighting with login/render (only once)
+        if (!_annInitialTimers) {
+            _annInitialTimers = true;
+            setTimeout(() => { _tickAnnouncementBanner(); }, 1500);
+            setTimeout(() => { _tickAnnouncementBanner(); }, 5000);
+        }
         if (!_annTimer) _annTimer = setInterval(() => { _tickAnnouncementBanner(); }, 15000); // check; actual interval enforced by lastShown
     } catch(e){}
 }
@@ -3289,7 +3310,7 @@ async function login() {
             console.warn('login failed:', res.status, data && data.error);
             return showLoginError('Something went wrong. Please try again.');
         }
-        const user = data.user;
+        const user = normalizeClientUser(data.user);
         if (!user) return showLoginError('Login failed');
         sessionStorage.setItem('currentUser', JSON.stringify(user));
         if (user.mt_bypass) {
@@ -26718,8 +26739,9 @@ async function saveAdminAccess() {
     }
 }
 async function loadAdminAccess() {
-    const currentUser = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
-    const owner = !!currentUser.isOwner;
+    // RULE OF THUMB: owner helpers must admit both role 'owner' and the
+    // normalised admin+isOwner session. Never test raw isOwner here.
+    const owner = isOwnerUser();
     const card = document.getElementById('owner-access-card');
     const secCard = document.getElementById('owner-security-card');
     const pwCard = document.getElementById('owner-password-card');
@@ -26732,8 +26754,8 @@ async function loadAdminAccess() {
     try {
         const rec = await dbGet('settings', 'adminAccess');
         const s = rec ? (rec.value || rec) : null;
-        if (s) _adminAccessCache = s;
-    } catch (e) { /* the owner may still render an empty grid */ }
+        _adminAccessCache = s || null;
+    } catch (e) { _adminAccessCache = null; /* the owner may still render an empty grid */ }
     renderAdminAccessToggles();
     const access = _adminAccessCache || {};
     ADMIN_ACCESS_TABS.forEach(tab => {
