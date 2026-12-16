@@ -7333,6 +7333,15 @@ async function viewStudentLesson(lessonId) {
         } catch {}
     }
     if (!lesson) return showToast('Lesson not found — please refresh the page and try again. If it persists, contact admin (ID: ' + lessonId + ')', { type: 'danger' });
+    // Sequenced lessons use the Student Hub lesson flow (notes -> Video 1 ->
+    // Video 2 -> Quiz -> paced next lesson), whether opened from a note card,
+    // a Watch Now button or a completion prompt.
+    let _viewerEarly = {};
+    try { _viewerEarly = JSON.parse(sessionStorage.getItem('currentUser') || '{}'); } catch {}
+    if (_viewerEarly.role === 'student' && typeof lessonMode === 'function' && lessonMode(lesson) === 'drip'
+        && typeof viewHubLessonNote === 'function' && typeof loadStudentHubData === 'function') {
+        return await viewHubLessonNote(lessonId, lesson.courseId);
+    }
     if (!lessonVisible(lesson)) {
         const _viewer = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
         if (_viewer.role === 'student') {
@@ -19133,7 +19142,7 @@ function _vtFormatSecs(sec) {
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
     return (h ? h + 'h ' : '') + m + 'm ' + r + 's';
 }
-async function bindLessonVideoTracking(lessonId, courseId, root, videoId) {
+async function bindLessonVideoTracking(lessonId, courseId, root, videoId, onDone) {
     try {
         const u = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
         if (!u || u.role !== 'student') return;            // staff playback is not learner progress
@@ -19160,9 +19169,11 @@ async function bindLessonVideoTracking(lessonId, courseId, root, videoId) {
             st.totalWatched += Math.max(0, add);
             try {
                 const r = await dripRecordVideo(st.sid, { id: st.lessonId, courseId: st.courseId }, add, st.duration, st.videoId);
-                if (r && r.videoDone && !st.done) {
+                const thisDone = !!(r && (r.currentVideoDone != null ? r.currentVideoDone : r.videoDone));
+                if (thisDone && !st.done) {
                     st.done = true;
-                    if (typeof showToast === 'function') showToast('🎬 Video watched — lesson video complete!', { type: 'success' });
+                    if (typeof showToast === 'function') showToast(r.videoDone ? '🎬 Video watched — lesson video complete! 💪' : '🎬 Video watched — next video unlocked!', { type: 'success' });
+                    try { if (typeof onDone === 'function') onDone(r); } catch (e) {}
                 }
             } catch (e) {}
         };
@@ -19316,10 +19327,11 @@ async function dripCongrats(sid, lesson, best) {
         else if (nx.reason === 'fees') nextTxt = 'Your next lesson <b>' + escapeHtml(nx.title) + '</b> is ready - just clear the weekly fee target to unlock it.';
         else nextTxt = 'Your next lesson <b>' + escapeHtml(nx.title) + '</b> unlocks after this one is fully completed - keep going!';
     } else nextTxt = 'That was the last lesson in this course - outstanding!';
-    const hasVideo = !!(lesson.videoUrl || lesson.video || lesson.videoLink);
+    const hasVideo = !!(lesson.videoUrl || lesson.video || lesson.videoLink || (Array.isArray(lesson.videos) && lesson.videos.length));
     const beginBtn = (nx && nx.reason === 'open' && typeof viewHubLessonNote === 'function') ? '<button class="btn btn-primary" onclick="closeModal();viewHubLessonNote(\'' + nx.lessonId + '\',\'' + String((lesson.courseId || '')).replace(/'/g, '') + '\');">Begin: ' + escapeHtml(nx.title) + '</button> ' : '';
-    showModal('Congratulations, ' + escapeHtml(name) + '!', '<div style="text-align:center;padding:12px;"><div style="font-size:52px;">🎉</div><h3 style="margin:8px 0;">Well done, ' + escapeHtml(name) + '!</h3><p style="font-size:14px;">You completed <b>' + escapeHtml(locTitle(lesson).text) + '</b>' + (best !== null && best !== undefined ? ' with <b>' + best + '%</b>' : '') + '.</p>' + (hasVideo ? '<p style="font-size:14px;">Your lesson video is now open - watch it next.</p>' : '') + '<p style="font-size:14px;">' + nextTxt + '</p></div>',
-        beginBtn + (hasVideo ? '<button class="btn btn-primary" onclick="closeModal();viewStudentLesson(\'' + lesson.id + '\')">Watch Video</button> ' : '') + '<button class="btn btn-outline" onclick="closeModal();if(typeof renderStudentHub===\'function\'){try{renderStudentHub();}catch{}}">Continue</button>');
+    const reviewBtn = (typeof viewHubLessonNote === 'function') ? '<button class="btn btn-outline" onclick="closeModal();viewHubLessonNote(\'' + lesson.id + '\',\'' + String((lesson.courseId || '')).replace(/'/g, '') + '\');">Review Lesson</button> ' : '';
+    showModal('Congratulations, ' + escapeHtml(name) + '!', '<div style="text-align:center;padding:12px;"><div style="font-size:52px;">🎉</div><h3 style="margin:8px 0;">Well done, ' + escapeHtml(name) + '!</h3><p style="font-size:14px;">You completed <b>' + escapeHtml(locTitle(lesson).text) + '</b>' + (best !== null && best !== undefined ? ' with <b>' + best + '%</b>' : '') + '.</p>' + '<p style="font-size:14px;">You finished the lesson notes' + (hasVideo ? ', videos' : '') + ' and quiz.</p><p style="font-size:14px;">' + nextTxt + '</p></div>',
+        beginBtn + reviewBtn + '<button class="btn btn-outline" onclick="closeModal();if(typeof renderStudentHub===\'function\'){try{renderStudentHub();}catch{}}">Continue</button>');
 }
 // Exams are course-level: open only when every drip lesson in the course is complete.
 async function dripExamOpen(sid, exam) {

@@ -132,5 +132,106 @@ console.log('\n7) orphan completion rows do not open a later lesson');
   ok('L2 stays locked (the completed lesson no longer exists)', !db.lessonUnlocks.some(u => u.lessonId === 'L2'), db.lessonUnlocks.map(u => u.lessonId));
 }
 
+// ---------- 8. full lesson flow: notes -> V1 -> V2 -> quiz -> break -> next lesson ----------
+console.log('\n8) full lesson flow ends with quiz, then paced break, then next lesson');
+{
+  const paceDays = 2;
+  const db = makeDb({
+    courses: [{ id: 'C1', name: 'Course', dripDaysBetween: paceDays }],
+    lessons: [
+      lesson('L1', 1, {
+        videoUrl: 'https://example.com/video1.mp4',
+        videos: [{ id: 'V2', title: 'Video 2', url: 'https://example.com/video2.mp4', required: true, slot: 2 }]
+      }),
+      lesson('L2', 2)
+    ],
+    notes: [{ id: 'N1', lessonId: 'L1', content: 'Lesson one notes for the learner to read carefully before anything else.' }],
+    quizzes: [{ id: 'Q1', lessonId: 'L1', courseId: 'C1', published: true, passMark: 50 }],
+    questionBank: [{ id: 'q1', lessonId: 'L1', answer: 'a' }]
+  });
+  E.dripSweep(db, 'S1', 'C1');
+  ok('only Lesson 1 is open at the start', db.lessonUnlocks.some(u => u.lessonId === 'L1') && !db.lessonUnlocks.some(u => u.lessonId === 'L2'));
+
+  db.lessonCompletions.push(comp('S1', 'L1', { readSecs: 5 }));
+  let c = E.dripEvalCompletion(db, 'S1', db.lessons[0]);
+  ok('partial reading is not enough for video/quiz', E.dripLessonReadDone(db, 'S1', db.lessons[0]) === false && E.dripLessonMediaDone(db, 'S1', db.lessons[0]) === false);
+
+  c.readSecs = 9999;
+  c = E.dripEvalCompletion(db, 'S1', db.lessons[0]);
+  let vs = E.dripVideoStates(db.lessons[0], c);
+  ok('after notes, Video 1 is open and Video 2 is locked', E.dripLessonReadDone(db, 'S1', db.lessons[0]) && E.dripLessonMediaDone(db, 'S1', db.lessons[0]) === false && vs[0].state === 'open' && vs[1].state === 'locked', vs);
+
+  E.dripRecordVideoProgress(c, 'V1', 100, 100);
+  c = E.dripEvalCompletion(db, 'S1', db.lessons[0]);
+  vs = E.dripVideoStates(db.lessons[0], c);
+  ok('after Video 1, Video 2 is open but quiz still waits', vs[0].state === 'done' && vs[1].state === 'open' && E.dripLessonMediaDone(db, 'S1', db.lessons[0]) === false && !c.completedAt, vs);
+
+  E.dripRecordVideoProgress(c, 'V2', 100, 100);
+  c = E.dripEvalCompletion(db, 'S1', db.lessons[0]);
+  E.dripSweep(db, 'S1', 'C1');
+  ok('after both videos, quiz is next and lesson is not complete without it', E.dripLessonMediaDone(db, 'S1', db.lessons[0]) === true && !c.completedAt && !db.lessonUnlocks.some(u => u.lessonId === 'L2'));
+
+  db.submissions.push({ id: 'SUB1', quizId: 'Q1', studentId: 'S1', score: 40, status: 'fail' });
+  c = E.dripEvalCompletion(db, 'S1', db.lessons[0]);
+  E.dripSweep(db, 'S1', 'C1');
+  ok('failed quiz keeps the lesson open for retry and next lesson locked', !c.completedAt && !db.lessonUnlocks.some(u => u.lessonId === 'L2'));
+
+  db.submissions.push({ id: 'SUB2', quizId: 'Q1', studentId: 'S1', score: 60, status: 'pass' });
+  c = E.dripEvalCompletion(db, 'S1', db.lessons[0]);
+  ok('passing the quiz completes the lesson', !!c.completedAt, c);
+
+  E.dripSweep(db, 'S1', 'C1');
+  const nx = E.dripNextInfo(db, 'S1', 'C1', 'L1');
+  ok('next lesson stays locked during the paced break', !db.lessonUnlocks.some(u => u.lessonId === 'L2') && nx.reason === 'pace' && nx.opensAtMs > Date.now() + 86400000, nx);
+
+  const old = new Date(Date.now() - (paceDays + 1) * 86400000).toISOString();
+  db.lessonUnlocks.find(u => u.lessonId === 'L1').unlockedAt = old;
+  c.completedAt = old;
+  E.dripSweep(db, 'S1', 'C1');
+  ok('next lesson unlocks only after the break elapses', db.lessonUnlocks.some(u => u.lessonId === 'L2'));
+}
+
+// ---------- 9. overlooking a failed quiz still completes the lesson (anchors the break) ----------
+console.log('\n9) quiz-overlook completion is stamped before the pacing sweep');
+{
+  const db = makeDb({
+    courses: [{ id: 'C1', name: 'Course', dripDaysBetween: 2 }],
+    lessons: [lesson('L1', 1), lesson('L2', 2)],
+    notes: [{ id: 'N1', lessonId: 'L1', content: 'Lesson notes to read first.' }],
+    quizzes: [{ id: 'Q1', lessonId: 'L1', courseId: 'C1', published: true, passMark: 50 }],
+    submissions: [{ id: 'SUB1', quizId: 'Q1', studentId: 'S1', score: 30, status: 'fail' }],
+    lessonUnlocks: [unlock('S1', 'L1')],
+    lessonCompletions: [comp('S1', 'L1', { readSecs: 9999, requiredSecs: 15, readDoneAt: new Date().toISOString(), videoDoneAt: new Date().toISOString() })]
+  });
+  const c = db.lessonCompletions[0];
+  c.quizSkippedAt = new Date().toISOString();
+  const evaled = E.dripEvalCompletion(db, 'S1', db.lessons[0]);
+  E.dripSweep(db, 'S1', 'C1');
+  ok('overlooked quiz completes the lesson', !!evaled.completedAt && evaled.quizState === 'overlooked', evaled);
+  ok('overlooked lesson still obeys the paced break', !db.lessonUnlocks.some(u => u.lessonId === 'L2') && E.dripNextInfo(db, 'S1', 'C1', 'L1').reason === 'pace');
+}
+
+// ---------- 10. parts of the same lesson unit open back-to-back ----------
+console.log('\n10) same-unit parts unlock instantly; next unit waits for the break');
+{
+  const db = makeDb({
+    courses: [{ id: 'C1', name: 'Course', dripDaysBetween: 2 }],
+    lessons: [
+      lesson('L1', 1, { title: 'Lesson 1' }),
+      lesson('L1V1', 2, { title: 'Lesson 1 - Video 1' }),
+      lesson('L2', 3, { title: 'Lesson 2' })
+    ],
+    notes: [{ id: 'N1', lessonId: 'L1', content: 'Lesson 1 notes' }]
+  });
+  E.dripSweep(db, 'S1', 'C1');
+  db.lessonCompletions.push(comp('S1', 'L1', { readSecs: 9999, requiredSecs: 15, readDoneAt: new Date().toISOString(), completedAt: new Date().toISOString() }));
+  E.dripSweep(db, 'S1', 'C1');
+  ok('Lesson 1 Video 1 is a same-unit part and opens immediately', db.lessonUnlocks.some(u => u.lessonId === 'L1V1') && !db.lessonUnlocks.some(u => u.lessonId === 'L2'));
+
+  db.lessonCompletions.push(comp('S1', 'L1V1', { readSecs: 9999, requiredSecs: 15, readDoneAt: new Date().toISOString(), completedAt: new Date().toISOString() }));
+  E.dripSweep(db, 'S1', 'C1');
+  ok('Lesson 2 waits for the paced break after the unit', !db.lessonUnlocks.some(u => u.lessonId === 'L2') && E.dripNextInfo(db, 'S1', 'C1', 'L1V1').reason === 'pace');
+}
+
 console.log('\n' + (fails ? fails + ' FAILURE(S)' : 'ALL TESTS PASSED'));
 process.exit(fails ? 1 : 0);

@@ -228,20 +228,28 @@ function dripLessonHasMedia(db, lesson) {
     return text.length > 0;
 }
 
-// A lesson's notes have been read and its videos watched -> its quiz is the
-// next step and may be taken. This is the in-course drip rule:
-// notes -> video -> quiz -> next lesson.
-function dripLessonMediaDone(db, sid, lesson) {
-    if (!lesson) return true;
-    if (dripModeOfLesson(lesson) !== 'drip') return true;
-    if (!dripLessonHasMedia(db, lesson)) return true;
+// Has the learner spent the required reading time on this lesson? Reading is
+// the first step of the lesson flow, so videos (and the quiz) wait for it.
+function dripLessonReadDone(db, sid, lesson) {
+    if (!lesson) return false;
     const comp = (db.lessonCompletions || []).find(r => String(r.studentId) === String(sid) && String(r.lessonId) === String(lesson.id));
     if (!comp) return false;
     const requiredSecs = Number(comp.requiredSecs) > 0
         ? Number(comp.requiredSecs)
         : dripReadEstimateSecs(dripLessonContent(db, lesson));
-    const readDone = !!comp.readDoneAt || (Number(comp.readSecs) || 0) >= requiredSecs;
-    if (!readDone) return false;
+    return !!comp.readDoneAt || (Number(comp.readSecs) || 0) >= requiredSecs;
+}
+
+// A lesson's notes have been read and its videos watched -> its quiz is the
+// next step and may be taken. This is the in-course drip rule:
+// notes -> video 1 -> video 2 -> ... -> quiz -> next lesson (after pacing).
+function dripLessonMediaDone(db, sid, lesson) {
+    if (!lesson) return true;
+    if (dripModeOfLesson(lesson) !== 'drip') return true;
+    if (!dripLessonHasMedia(db, lesson)) return true;
+    if (!dripLessonReadDone(db, sid, lesson)) return false;
+    const comp = (db.lessonCompletions || []).find(r => String(r.studentId) === String(sid) && String(r.lessonId) === String(lesson.id));
+    if (!comp) return false;
     if (!dripRequiredVideos(lesson).length) return true;
     return dripVideosDone(lesson, comp);
 }
@@ -725,7 +733,7 @@ module.exports = {
     dripLessonVideo, dripVideoTrackable, dripVideoRequired, dripVideoDone,
     dripLessonVideos, dripRequiredVideos, dripVideoStates, dripVideosDone, dripRecordVideoProgress,
     dripVideoLang,
-    dripLessonHasMedia, dripLessonMediaDone, dripCourseStep,
+    dripLessonHasMedia, dripLessonReadDone, dripLessonMediaDone, dripCourseStep,
     dripStartOfWeek, dripFeeOk, dripQuizBestForLesson, dripEvalCompletion, dripSweep,
     dripMapsFor, dripNextInfo, dripCourseLessonRollup, dripLessonCoverIndex
 };

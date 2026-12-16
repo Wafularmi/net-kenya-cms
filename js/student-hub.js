@@ -3479,11 +3479,12 @@ function hubLessonVideosHtml(lesson, comp, opts) {
             </div>`;
         }
         if (v.state === 'done') {
-            return `<div style="display:flex;align-items:center;gap:8px;padding:10px 12px;margin-bottom:8px;border:1px solid var(--border);border-radius:10px;background:var(--bg-input);">
+            return `<div data-hub-done-video="1" data-video-url="${encodeURIComponent(v.url)}" style="display:flex;align-items:center;gap:8px;padding:10px 12px;margin-bottom:8px;border:1px solid var(--border);border-radius:10px;background:var(--bg-input);">
                 <span style="color:var(--success);font-weight:700;">✓</span>
                 <span style="font-weight:600;font-size:13px;">${esc(v.title || 'Video ' + v.index)}</span>
                 <span style="font-size:11px;color:var(--success);margin-left:auto;">Watched</span>
-            </div>`;
+                <button class="btn btn-outline btn-sm" onclick="hubReplayLessonVideo(this)" style="padding:3px 10px;font-size:11px;">▶ Rewatch</button>
+            </div><div class="hub-replay-slot" style="margin:-2px 0 10px;"></div>`;
         }
         const prevTitle = (states[v.index - 2] && states[v.index - 2].title) || 'the previous video';
         return `<div style="display:flex;align-items:center;gap:8px;padding:12px;margin-bottom:8px;border:1px dashed var(--border);border-radius:10px;">
@@ -3493,6 +3494,22 @@ function hubLessonVideosHtml(lesson, comp, opts) {
         </div>`;
     }).join('');
     return `<div style="margin-bottom:18px;">${rows}</div>`;
+}
+function hubReplayLessonVideo(btn) {
+    try {
+        const row = btn && btn.closest ? btn.closest('[data-hub-done-video]') : null;
+        if (!row) return;
+        const slot = row.nextElementSibling && row.nextElementSibling.classList && row.nextElementSibling.classList.contains('hub-replay-slot') ? row.nextElementSibling : null;
+        const url = decodeURIComponent(row.getAttribute('data-video-url') || '');
+        if (!slot || !url || typeof embedVideo !== 'function') return;
+        if (slot.innerHTML.trim()) {
+            slot.innerHTML = '';
+            btn.textContent = '▶ Rewatch';
+        } else {
+            slot.innerHTML = embedVideo(url, { track: false });
+            btn.textContent = 'Close';
+        }
+    } catch (e) {}
 }
 // Failed lesson quiz: tell the learner how many attempts are left, offer the
 // same quiz again, and let them continue anyway if they choose.
@@ -3508,7 +3525,7 @@ function hubLessonQuizAlertHtml(lesson, comp, data) {
     if (state === 'overlooked') {
         return `<div style="border:1px solid var(--border);border-left:4px solid var(--warning,#f59e0b);border-radius:10px;padding:12px 14px;margin-bottom:14px;background:var(--bg-input);">
             <div style="font-weight:700;color:var(--warning,#f59e0b);">Quiz continued without a pass</div>
-            <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">You used ${used} attempt${used === 1 ? '' : 's'} and chose to continue. The next lesson is open.</div>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">You used ${used} attempt${used === 1 ? '' : 's'} and chose to continue. This lesson is complete; the next lesson follows after the scheduled break (if any).</div>
         </div>`;
     }
     const canRetry = state === 'retry' && retries > 0;
@@ -3526,7 +3543,7 @@ async function hubOverlookLessonQuiz(lessonId) {
     const u = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
     const sid = u.studentId || u.username;
     const ok = await showConfirm('Continue without passing?',
-        'You can still retry this quiz later from the lesson, but the next lesson will open now. Continue?');
+        'You can still retry this quiz later from the lesson. This lesson will be marked complete and your next lesson will unlock after the scheduled break (if any). Continue?');
     if (!ok) return;
     try {
         const data = await dripApi({ action: 'manual', studentId: sid, lessonId: String(lessonId), op: 'quiz-overlook', allow: true });
@@ -3534,7 +3551,13 @@ async function hubOverlookLessonQuiz(lessonId) {
         if (Array.isArray(data && data.unlocks)) { _dripU = {}; data.unlocks.forEach(r => { if (r && r.lessonId) _dripU[r.lessonId] = r; }); }
         if (Array.isArray(data && data.completions)) { _dripC = {}; data.completions.forEach(r => { if (r && r.lessonId) _dripC[r.lessonId] = r; }); }
         closeModal();
-        showToast('Continuing — the next lesson is now open.', { type: 'success' });
+        const nx = data && data.next;
+        let msg = 'Continuing — this lesson is complete.';
+        if (nx && nx.reason === 'pace' && nx.opensAtMs) msg += ' Your next lesson opens in ' + (typeof dripRemainingText === 'function' ? dripRemainingText(nx.opensAtMs - Date.now()) : 'a while') + '.';
+        else if (nx && nx.reason === 'fees') msg += ' Clear the weekly fee target to unlock your next lesson.';
+        else if (nx && nx.reason === 'open') msg += ' Your next lesson is now open.';
+        else msg += ' Check your lesson list for the next step.';
+        showToast(msg, { type: 'success' });
         invalidateStudentHubCache();
         const el = document.querySelector('.hub-tab.active');
         switchHubTab(_hubActiveTab || 'overview', el);
@@ -3870,9 +3893,7 @@ async function viewHubLessonNote(lessonId, courseId) {
         const flowHtml = (_isStudentHub && dripMode) ? hubLessonFlowHtml(lesson, _comp, data) : '';
         const html = `
             <div style="max-width:760px;margin:0 auto;">
-                ${quizAlertHtml}
                 ${flowHtml}
-                ${videoHtml}
                 <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px;text-transform:uppercase;letter-spacing:0.5px;">${esc(course?.code || '')} · ${esc(course?.name || '')}</div>
                 <h2 style="color:var(--accent);margin:0 0 4px 0;font-size:24px;line-height:1.3;">${esc(locTitle(lesson).text)}</h2>
                 <div style="display:flex;gap:12px;font-size:12px;color:var(--text-muted);margin-bottom:20px;flex-wrap:wrap;align-items:center;">
@@ -3885,6 +3906,8 @@ async function viewHubLessonNote(lessonId, courseId) {
                 ${_isStudentHub ? `<div style="margin:0 0 16px;"><div style="height:8px;background:var(--bg-input);border-radius:4px;overflow:hidden;"><div id="drip-read-bar" style="height:100%;width:${dripReadDone ? 100 : Math.min(100, Math.round(dripStartSecs / Math.max(1, dripReqSecs) * 100))}%;background:linear-gradient(90deg,var(--success),var(--accent));transition:width 0.5s;"></div></div></div>` : ''}
                 ${swHintHtml}
                 <div style="font-family:Georgia,'Times New Roman',serif;font-size:16px;line-height:1.85;color:var(--text);white-space:pre-line;padding:0 0 24px 0;border-bottom:1px solid var(--border);">${contentEscaped}</div>
+                ${videoHtml ? `<div style="margin-top:20px;">${videoHtml}</div>` : ''}
+                ${quizAlertHtml ? `<div style="margin-top:16px;">${quizAlertHtml}</div>` : ''}
                 <div style="display:flex;justify-content:space-between;gap:8px;margin-top:20px;flex-wrap:wrap;">
                     ${prevLesson ? `<button class="btn btn-outline" onclick="closeModal();viewHubLessonNote('${prevLesson.id}','${courseId}')" style="text-align:left;">← <span style="display:block;font-size:11px;opacity:0.7;">Previous</span><span style="font-weight:600;">${esc(locTitle(prevLesson).text)}</span></button>` : '<div></div>'}
                     ${nextLesson ? `<button class="btn btn-primary" onclick="closeModal();viewHubLessonNote('${nextLesson.id}','${courseId}')" style="text-align:right;">→ <span style="display:block;font-size:11px;opacity:0.8;">Next</span><span style="font-weight:600;">${esc(locTitle(nextLesson).text)}</span></button>` : '<div></div>'}
@@ -3895,11 +3918,17 @@ async function viewHubLessonNote(lessonId, courseId) {
         const noteId = note ? note.id : null;
         showModal('📖 ' + locTitle(lesson).text, html, `<button class="btn btn-outline" onclick="hubPrintNote()">🖨 Print</button> <button class="btn btn-outline" onclick="hubCopyNote(\`${safeContent}\`)">📋 Copy</button> ${noteId ? `<button class="btn btn-outline" onclick="downloadNote('${noteId}','pdf')">⬇ PDF</button>` : `<button class="btn btn-outline" onclick="hubDownloadText(\`${safeContent}\`,'${esc(locTitle(lesson).text)}')">⬇ PDF</button>`} ${(me && !dripReadDone) ? '<button class="btn btn-outline" onclick="closeModal();">Close (reading timer pauses)</button>' : '<button class="btn btn-success" onclick="closeModal();renderStudentHub();">✓ Marked as Read</button>'}`);
         // Video already visible (not gated behind reading) -> start watch tracking.
+        const _refreshHubLesson = () => {
+            try {
+                const ov = document.getElementById('modal-overlay');
+                if (ov && ov.classList.contains('active')) viewHubLessonNote(lessonId, courseId);
+            } catch (e) {}
+        };
         if (_isStudentHub && !(dripMode && !dripReadDone) && typeof bindLessonVideoTracking === 'function') {
             // Track whichever video is currently open (the first unfinished one).
             const _openVideo = hubVideoStates(lesson, _comp).find(v => v.state === 'open' && v.trackable);
             const _root = _openVideo ? document.querySelector('[data-hub-video-slot="' + _openVideo.id + '"]') : null;
-            if (_openVideo && _root) { try { await bindLessonVideoTracking(lessonId, courseId, _root, _openVideo.id); } catch (e) {} }
+            if (_openVideo && _root) { try { await bindLessonVideoTracking(lessonId, courseId, _root, _openVideo.id, _refreshHubLesson); } catch (e) {} }
         }
         // Drip timed-reading: 5s ticks while this note stays open & visible. Pauses in background.
         try { if (window._dripReadTimer) { clearInterval(window._dripReadTimer); window._dripReadTimer = null; } } catch {}
@@ -3908,8 +3937,9 @@ async function viewHubLessonNote(lessonId, courseId) {
             const reqS = dripReqSecs, sidH = me.id, lidH = lessonId, startS = dripStartSecs, vSrc = _videoSrcHub;
             window._dripReadTimer = setInterval(async () => {
                 try {
+                    const ov = document.getElementById('modal-overlay');
                     const bar = document.querySelector('#drip-read-bar');
-                    if (!bar && !document.querySelector('#drip-video-slot')) {
+                    if (!ov || !ov.classList.contains('active') || (!bar && !document.querySelector('#drip-video-slot'))) {
                         if (pending > 0) { const p = pending; pending = 0; try { await dripRecordRead(sidH, { id: lidH, courseId }, p); } catch {} }
                         clearInterval(window._dripReadTimer); window._dripReadTimer = null; return;
                     }
@@ -3926,14 +3956,18 @@ async function viewHubLessonNote(lessonId, courseId) {
                         finished = true;
                         if (pending > 0) { const p = pending; pending = 0; try { await dripRecordRead(sidH, { id: lidH, courseId }, p); } catch {} }
                         try { const rk = 'read-lessons-' + sidH; const o = safeGetLocal(rk, {}); o[lidH] = Date.now(); safeSetLocal(rk, o); } catch {}
-                        const slot = document.querySelector('#drip-video-slot');
-                        if (slot && vSrc && typeof embedVideo === 'function') { slot.innerHTML = embedVideo(vSrc, { track: true }); try { if (typeof bindLessonVideoTracking === 'function') await bindLessonVideoTracking(lidH, courseId, slot); } catch (e) {} }
                         if (bar) bar.style.width = '100%';
                         const lbl2 = document.querySelector('#drip-read-label');
                         if (lbl2) lbl2.textContent = '✓ Reading complete';
-                        showToast('✓ Notes complete — ' + (vSrc ? 'video unlocked! 🎬' : 'now take the quiz! 📝'));
-                        if (typeof evalLessonCompletion === 'function') { try { const dd = await loadStudentHubData(); const lz = (dd.lessons || []).find(x => String(x.id) === String(lidH)); if (lz) await evalLessonCompletion(sidH, lz); } catch {} }
                         try { clearInterval(window._dripReadTimer); window._dripReadTimer = null; } catch {}
+                        showToast('✓ Notes complete — ' + (vSrc ? 'video unlocked! 🎬' : 'now take the quiz! 📝'));
+                        if (typeof evalLessonCompletion === 'function') { try { const dd = await loadStudentHubData(); const lz = (dd.lessons || []).find(x => String(x.id) === String(lidH)); if (lz) await evalLessonCompletion(sidH, lz, { silent: true }); } catch {} }
+                        // Refresh the lesson so Video 1 (or the Quiz when there are
+                        // no videos) is now the open step below the notes.
+                        try {
+                            const ov2 = document.getElementById('modal-overlay');
+                            if (ov2 && ov2.classList.contains('active')) await viewHubLessonNote(lidH, courseId);
+                        } catch (e) {}
                     }
                 } catch {}
             }, 5000);

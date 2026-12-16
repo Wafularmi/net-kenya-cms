@@ -10967,6 +10967,11 @@ function decodeHtmlEntities(s) {
                     const wanted = String(parsed.videoId || '');
                     const target = videos.find(v => String(v.id) === wanted) || videos[0];
                     if (!target || !E.dripVideoTrackable(target.url)) return json(res, 400, { error: 'This lesson has no trackable video' });
+                    // The flow starts with the notes: never credit a video
+                    // before the learner has spent the required reading time.
+                    if (E.dripModeOfLesson(lesson) === 'drip' && E.dripLessonHasMedia(db, lesson) && !E.dripLessonReadDone(db, sid, lesson)) {
+                        return json(res, 409, { error: 'Read the lesson notes first before watching the video.', code: 'read_required' });
+                    }
                     // Never credit a video that is still locked behind the previous one.
                     const statesNow = E.dripVideoStates(lesson, db.lessonCompletions.find(r => String(r.studentId) === String(sid) && String(r.lessonId) === String(lesson.id)));
                     const targetState = statesNow.find(x => String(x.id) === String(target.id));
@@ -11001,7 +11006,10 @@ function decodeHtmlEntities(s) {
                     if (sweepV.changed) persist(['lessonCompletions', 'lessonUnlocks']); else persist('lessonCompletions');
                     result.completion = evaled;
                     result.videoDone = !!evaled.videoDoneAt;
-                    result.videos = evaled.videoStates || E.dripVideoStates(lesson, evaled);
+                    const videoStatesAfter = evaled.videoStates || E.dripVideoStates(lesson, evaled);
+                    const targetStateAfter = videoStatesAfter.find(x => String(x.id) === String(target.id));
+                    result.currentVideoDone = !!(targetStateAfter && targetStateAfter.done);
+                    result.videos = videoStatesAfter;
                     result.justCompleted = !!evaled.justCompleted;
                     result.requiredRatio = E.DRIP_VIDEO_RATIO;
                     if (dur > 0) result.videoPct = Math.min(100, Math.round(((evaled.videoSecs || 0) / dur) * 100));
@@ -11066,15 +11074,19 @@ function decodeHtmlEntities(s) {
                         if (!parsed.allow && user.role === 'student') {
                             return json(res, 403, { error: 'Overlooking a lesson quiz requires your choice to be recorded' });
                         }
-                        const comp = E.dripEvalCompletion(db, sid, lesson);
+                        let comp = E.dripEvalCompletion(db, sid, lesson);
                         const q = E.dripQuizBestForLesson(db, sid, lesson.id);
                         if (q.passed) return json(res, 400, { error: 'This quiz is already passed' });
+                        // Stamp the skip BEFORE re-evaluating so completion (and
+                        // therefore the next lesson / pacing anchor) is updated.
                         comp.quizSkippedAt = new Date().toISOString();
                         comp.quizOverlookedBy = 'student';
                         comp.quizAttemptsAtSkip = q.attemptsUsed || 0;
+                        comp = E.dripEvalCompletion(db, sid, lesson);
                         const sweep2 = E.dripSweep(db, sid, String(lesson.courseId || ''));
                         if (sweep2.changed) persist(['lessonCompletions', 'lessonUnlocks']); else persist('lessonCompletions');
                         result.completion = comp;
+                        result.justCompleted = !!comp.justCompleted;
                         result.quiz = E.dripQuizBestForLesson(db, sid, lesson.id);
                         result.next = E.dripNextInfo(db, sid, String(lesson.courseId || ''), lesson.id);
                         auditLog('overlooked-quiz', 'lessonCompletions', { lessonId: lesson.id, attempts: q.attemptsUsed }, user && user.username);
