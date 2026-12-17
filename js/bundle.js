@@ -19759,7 +19759,7 @@ async function switchLessonTab(tab, lessonId) {
             html += '<div style="max-height:350px;overflow-y:auto;">';
             notes.forEach(n => {
                 const nT = locTitle(n).text;
-                const nC = locContent(n).text;
+                const nC = noteContentToPlainText(locContent(n).text);
                 const nSw = hasSw(n, ['title', 'content'])
                     ? ' <span class="badge badge-success" style="font-size:9px;">SW</span>'
                     : ' <span class="badge" style="font-size:9px;background:rgba(100,116,139,.18);color:var(--text-muted);" title="No Kiswahili version yet">EN</span>';
@@ -23030,17 +23030,277 @@ async function renderProgressContent(studentId, selectedCourse, data) {
     }
     document.getElementById('progress-content').innerHTML = html;
 }
+// Rich rendering for study notes. Tables are stored as plain text inside the
+// note so existing note records stay unchanged:
+//   [TABLE]
+//   | Header 1 | Header 2 |
+//   | --- | --- |
+//   | Cell 1 | Cell 2 |
+//   [/TABLE]
+// A standard pipe table with a --- separator row is also recognised even
+// without the markers. Markers make the start/end explicit for note editors.
+function noteEscapeHtml(s) {
+    return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function noteSplitTableRow(line) {
+    let s = String(line == null ? '' : line).trim();
+    if (s.charAt(0) === '|') s = s.slice(1);
+    if (s.charAt(s.length - 1) === '|') s = s.slice(0, -1);
+    const cells = [];
+    let cur = '';
+    for (let i = 0; i < s.length; i++) {
+        const ch = s.charAt(i);
+        if (ch === '\\' && i + 1 < s.length && (s.charAt(i + 1) === '|' || s.charAt(i + 1) === '\\')) {
+            cur += s.charAt(++i);
+        } else if (ch === '|') {
+            cells.push(cur.trim());
+            cur = '';
+        } else {
+            cur += ch;
+        }
+    }
+    cells.push(cur.trim());
+    return cells;
+}
+function noteIsTableSeparator(line) {
+    const raw = String(line == null ? '' : line).trim();
+    if (!raw || raw.indexOf('|') < 0) return false;
+    const cells = noteSplitTableRow(raw);
+    return cells.length > 0 && cells.every(c => /^:?-{3,}:?$/.test(String(c).trim()));
+}
+function noteTableRowsFromLines(lines) {
+    const rows = [];
+    let header = false;
+    for (const rawLine of (lines || [])) {
+        if (!String(rawLine).trim()) continue;
+        if (noteIsTableSeparator(rawLine)) {
+            if (rows.length === 1) header = true;
+            continue;
+        }
+        rows.push(noteSplitTableRow(rawLine));
+    }
+    return { rows, header };
+}
+function noteTableHtml(rows, header) {
+    if (!rows || !rows.length) return '';
+    const colCount = Math.max.apply(null, rows.map(r => r.length)) || 1;
+    const norm = rows.map(r => {
+        const a = r.slice();
+        while (a.length < colCount) a.push('');
+        return a;
+    });
+    const cellHtml = (c, tag) => {
+        const text = String(c == null ? '' : c);
+        const style = tag === 'th'
+            ? 'border:1px solid var(--border,#cbd5e1);padding:6px 10px;background:var(--bg-input,#f1f5f9);text-align:left;font-weight:700;vertical-align:top;white-space:pre-wrap;'
+            : 'border:1px solid var(--border,#cbd5e1);padding:6px 10px;vertical-align:top;white-space:pre-wrap;';
+        return `<${tag} style="${style}">${text ? noteEscapeHtml(text) : '&nbsp;'}</${tag}>`;
+    };
+    let html = '<div class="note-table-wrap" style="overflow-x:auto;margin:10px 0;white-space:normal;"><table class="note-table" style="border-collapse:collapse;width:100%;font-size:0.95em;">';
+    let bodyRows = norm;
+    if (header && norm.length) {
+        html += '<thead><tr>' + norm[0].map(c => cellHtml(c, 'th')).join('') + '</tr></thead>';
+        bodyRows = norm.slice(1);
+    }
+    html += '<tbody>' + bodyRows.map(r => '<tr>' + r.map(c => cellHtml(c, 'td')).join('') + '</tr>').join('') + '</tbody></table></div>';
+    return html;
+}
+function noteContentToHtml(text) {
+    const src = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+    const lines = src.split('\n');
+    let html = '';
+    let buf = [];
+    const flushText = () => {
+        if (!buf.length) return;
+        html += noteEscapeHtml(buf.join('\n'));
+        buf = [];
+    };
+    for (let i = 0; i < lines.length;) {
+        const raw = lines[i];
+        const trim = raw.trim();
+        if (/^\[TABLE\]$/i.test(trim)) {
+            let j = i + 1;
+            const inner = [];
+            while (j < lines.length && !/^\[\/TABLE\]$/i.test(lines[j].trim())) {
+                inner.push(lines[j]);
+                j++;
+            }
+            const tbl = noteTableRowsFromLines(inner);
+            if (tbl.rows.length) {
+                flushText();
+                html += noteTableHtml(tbl.rows, tbl.header);
+            }
+            i = j < lines.length ? j + 1 : lines.length;
+            continue;
+        }
+        if (raw.indexOf('|') >= 0 && i + 1 < lines.length && noteIsTableSeparator(lines[i + 1])) {
+            let j = i;
+            const inner = [];
+            while (j < lines.length && lines[j].indexOf('|') >= 0 && !/^\[TABLE\]$/i.test(lines[j].trim())) {
+                inner.push(lines[j]);
+                j++;
+            }
+            const tbl = noteTableRowsFromLines(inner);
+            flushText();
+            html += noteTableHtml(tbl.rows, tbl.header);
+            i = j;
+            continue;
+        }
+        buf.push(raw);
+        i++;
+    }
+    flushText();
+    return html;
+}
+function noteContentToPlainText(text) {
+    const src = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+    const lines = src.split('\n');
+    const out = [];
+    for (let i = 0; i < lines.length;) {
+        const raw = lines[i];
+        const trim = raw.trim();
+        if (/^\[TABLE\]$/i.test(trim)) {
+            let j = i + 1;
+            while (j < lines.length && !/^\[\/TABLE\]$/i.test(lines[j].trim())) {
+                const l = lines[j].trim();
+                if (l && !noteIsTableSeparator(l)) out.push(lines[j].replace(/\s+$/, ''));
+                j++;
+            }
+            i = j < lines.length ? j + 1 : lines.length;
+            continue;
+        }
+        if (raw.indexOf('|') >= 0 && i + 1 < lines.length && noteIsTableSeparator(lines[i + 1])) {
+            let j = i;
+            while (j < lines.length && lines[j].indexOf('|') >= 0 && !/^\[TABLE\]$/i.test(lines[j].trim())) {
+                if (!noteIsTableSeparator(lines[j])) out.push(lines[j].replace(/\s+$/, ''));
+                j++;
+            }
+            i = j;
+            continue;
+        }
+        out.push(raw);
+        i++;
+    }
+    return out.join('\n');
+}
+// Inline table builder used inside the note modal. It inserts a [TABLE] block
+// into whichever language textarea (English or Kiswahili) was chosen.
+function openNoteTableBuilder(lang) {
+    const targetLang = lang === 'sw' ? 'sw' : 'en';
+    window._noteTableTargetLang = targetLang;
+    const box = document.getElementById('note-table-builder');
+    const label = document.getElementById('note-table-target-label');
+    if (label) label.textContent = '→ ' + (targetLang === 'sw' ? 'Maudhui (Kiswahili)' : 'Content (English)');
+    if (box) box.style.display = 'block';
+    const grid = document.getElementById('note-table-grid');
+    if (grid && !grid.innerHTML.trim()) buildNoteTableGrid();
+    const rowsEl = document.getElementById('note-table-rows');
+    if (rowsEl && rowsEl.focus) { try { rowsEl.focus(); } catch (e) {} }
+}
+function refreshNoteTableHeaderRow() {
+    const hasHeader = !!(document.getElementById('note-table-header') || {}).checked;
+    if (typeof document.querySelectorAll !== 'function') return;
+    document.querySelectorAll('#note-table-grid textarea[data-note-table-row="0"]').forEach(ta => {
+        const c = parseInt(ta.getAttribute('data-note-table-col'), 10);
+        ta.style.fontWeight = hasHeader ? '700' : '';
+        ta.placeholder = (hasHeader ? 'Header 1,' : 'Cell 1,') + (c + 1);
+    });
+}
+function closeNoteTableBuilder() {
+    const box = document.getElementById('note-table-builder');
+    if (box) box.style.display = 'none';
+}
+function buildNoteTableGrid() {
+    const grid = document.getElementById('note-table-grid');
+    if (!grid) return;
+    const rows = Math.max(1, Math.min(30, parseInt((document.getElementById('note-table-rows') || {}).value, 10) || 3));
+    const cols = Math.max(1, Math.min(8, parseInt((document.getElementById('note-table-cols') || {}).value, 10) || 2));
+    const rowsEl = document.getElementById('note-table-rows');
+    const colsEl = document.getElementById('note-table-cols');
+    if (rowsEl) rowsEl.value = rows;
+    if (colsEl) colsEl.value = cols;
+    const hasHeader = !!(document.getElementById('note-table-header') || {}).checked;
+    let html = '<table style="border-collapse:collapse;width:100%;min-width:' + (cols * 130) + 'px;">';
+    for (let r = 0; r < rows; r++) {
+        const isHead = hasHeader && r === 0;
+        html += '<tr>';
+        for (let c = 0; c < cols; c++) {
+            const cellStyle = 'border:1px solid var(--border);padding:3px;vertical-align:top;' + (isHead ? 'background:var(--bg-card);' : '');
+            html += '<td style="' + cellStyle + '"><textarea data-note-table-row="' + r + '" data-note-table-col="' + c + '" rows="1" placeholder="' + (isHead ? 'Header' : 'Cell') + ' ' + (r + 1) + ',' + (c + 1) + '" style="width:100%;min-width:110px;box-sizing:border-box;padding:5px 7px;border:1px solid var(--border);border-radius:4px;background:var(--bg-input);color:var(--text);font-size:12px;resize:vertical;' + (isHead ? 'font-weight:700;' : '') + '"></textarea></td>';
+        }
+        html += '</tr>';
+    }
+    html += '</table>';
+    grid.innerHTML = html;
+}
+function insertNoteTable() {
+    const lang = window._noteTableTargetLang === 'sw' ? 'sw' : 'en';
+    const el = document.getElementById(lang === 'sw' ? 'note-content-sw' : 'note-content');
+    if (!el) return showToast('Note content field not found', { type: 'danger' });
+    const rows = Math.max(1, Math.min(30, parseInt((document.getElementById('note-table-rows') || {}).value, 10) || 1));
+    const cols = Math.max(1, Math.min(8, parseInt((document.getElementById('note-table-cols') || {}).value, 10) || 1));
+    const hasHeader = !!(document.getElementById('note-table-header') || {}).checked;
+    const cells = [];
+    for (let r = 0; r < rows; r++) {
+        cells.push([]);
+        for (let c = 0; c < cols; c++) {
+            const ta = document.querySelector('#note-table-grid textarea[data-note-table-row="' + r + '"][data-note-table-col="' + c + '"]');
+            cells[r].push(String(ta ? ta.value : '').replace(/\r?\n/g, ' ').trim());
+        }
+    }
+    const escapeCell = v => String(v).replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
+    const out = ['[TABLE]'];
+    for (let r = 0; r < rows; r++) {
+        out.push('| ' + cells[r].map(escapeCell).join(' | ') + ' |');
+        if (r === 0 && hasHeader) out.push('| ' + Array.from({ length: cols }, () => '---').join(' | ') + ' |');
+    }
+    out.push('[/TABLE]');
+    const tableText = out.join('\n');
+    const value = String(el.value || '');
+    const start = typeof el.selectionStart === 'number' ? el.selectionStart : value.length;
+    const end = typeof el.selectionEnd === 'number' ? el.selectionEnd : start;
+    const before = value.slice(0, start);
+    const after = value.slice(end);
+    const prefix = before && !before.endsWith('\n') ? '\n' : '';
+    const suffix = after && !after.startsWith('\n') ? '\n' : '';
+    const insertion = prefix + tableText + suffix;
+    el.value = before + insertion + after;
+    const cursor = (before + insertion).length;
+    try { el.focus(); el.setSelectionRange(cursor, cursor); } catch (e) {}
+    closeNoteTableBuilder();
+    showToast('Table inserted (' + rows + ' row' + (rows === 1 ? '' : 's') + ' × ' + cols + ' column' + (cols === 1 ? '' : 's') + ')');
+}
+
 // Shared EN/SW language block for the note editors (Study Notes + lesson note).
 // Both modals use the same element ids, and only one modal is open at a time.
 function noteLangBlockHtml(note) {
     return `<div class="form-group"><label>Language</label><div style="display:flex;gap:4px;margin-bottom:8px;"><button type="button" class="btn btn-sm btn-primary" id="note-lang-en-btn" onclick="setNoteLang('en')" style="font-size:11px;">English</button><button type="button" class="btn btn-sm btn-outline" id="note-lang-sw-btn" onclick="setNoteLang('sw')" style="font-size:11px;">Kiswahili</button></div></div>
     <div id="note-lang-en-fields">
         <div class="form-group"><label>Title (English) *</label><input type="text" id="note-title" value="${note ? note.title : ''}" required></div>
-        <div class="form-group"><label>Content (English) *</label><textarea id="note-content" rows="10" placeholder="Paste or type your study notes here. These can be sent to students via WhatsApp.">${note ? note.content || '' : ''}</textarea></div>
+        <div class="form-group"><label>Content (English) *</label><textarea id="note-content" rows="10" placeholder="Paste or type your study notes here. These can be sent to students via WhatsApp.">${note ? note.content || '' : ''}</textarea><div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;"><button type="button" class="btn btn-outline btn-sm" onclick="openNoteTableBuilder('en')">▦ Insert Table</button><span style="font-size:10px;color:var(--text-muted);">Tables use <code>[TABLE] … [/TABLE]</code> with columns separated by <code>|</code> — you can edit the inserted text afterwards.</span></div></div>
     </div>
     <div id="note-lang-sw-fields" style="display:none;">
         <div class="form-group"><label>Kichwa (Kiswahili)</label><input type="text" id="note-title-sw" value="${note ? note.titleSw || '' : ''}"></div>
-        <div class="form-group"><label>Maudhui (Kiswahili)</label><textarea id="note-content-sw" rows="10" placeholder="Ingiza tafsiri ya Kiswahili hapa, au tumia kitufe cha Tafsiri.">${note ? note.contentSw || '' : ''}</textarea></div>
+        <div class="form-group"><label>Maudhui (Kiswahili)</label><textarea id="note-content-sw" rows="10" placeholder="Ingiza tafsiri ya Kiswahili hapa, au tumia kitufe cha Tafsiri.">${note ? note.contentSw || '' : ''}</textarea><div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;"><button type="button" class="btn btn-outline btn-sm" onclick="openNoteTableBuilder('sw')">▦ Insert Table</button><span style="font-size:10px;color:var(--text-muted);">Tables use <code>[TABLE] … [/TABLE]</code> with columns separated by <code>|</code>.</span></div></div>
+    </div>
+    <div id="note-table-builder" style="display:none;border:1px solid var(--border);border-radius:8px;padding:10px;margin:10px 0;background:var(--bg-input);">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <b style="font-size:12px;">▦ Table Builder <span id="note-table-target-label" style="font-weight:400;color:var(--text-muted);"></span></b>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <label style="font-size:11px;">Rows <input type="number" id="note-table-rows" min="1" max="30" value="3" style="width:52px;padding:3px 5px;"></label>
+                <label style="font-size:11px;">Columns <input type="number" id="note-table-cols" min="1" max="8" value="2" style="width:52px;padding:3px 5px;"></label>
+                <label style="font-size:11px;display:flex;gap:3px;align-items:center;"><input type="checkbox" id="note-table-header" checked onchange="refreshNoteTableHeaderRow()"> Header row</label>
+                <button type="button" class="btn btn-outline btn-sm" onclick="buildNoteTableGrid()">Create / Reset Grid</button>
+            </div>
+        </div>
+        <div id="note-table-grid" style="overflow-x:auto;margin-top:8px;"></div>
+        <div style="font-size:10px;color:var(--text-muted);margin-top:6px;">Rows includes the header row when Header row is ticked. Each cell becomes one table cell; <code>|</code> is escaped automatically.</div>
+        <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-outline btn-sm" onclick="closeNoteTableBuilder()">Cancel</button>
+            <button type="button" class="btn btn-primary btn-sm" onclick="insertNoteTable()">Insert Table</button>
+        </div>
     </div>
     <div style="display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap;">
         <button type="button" class="btn btn-outline btn-sm" id="note-translate-btn" onclick="translateNoteToSwahili()">🌐 ${Q_UI_SW.translate} (all)</button>
@@ -23308,13 +23568,13 @@ async function viewNote(id, lang) {
         <button class="btn btn-sm ${viewLang === 'en' ? 'btn-primary' : 'btn-outline'}" onclick="viewNote('${id}','en')">English</button>
         <button class="btn btn-sm ${viewLang === 'sw' ? 'btn-primary' : 'btn-outline'}" onclick="viewNote('${id}','sw')">Kiswahili</button>
     </div>`;
-    const html = `<div style="margin-bottom:8px;font-size:11px;color:var(--text-muted);">Course: ${course ? course.name : '—'} | Lesson: ${lesson ? locTitle(lesson, viewLang).text : 'General'}</div><h3 style="color:var(--accent);margin-bottom:12px;">${esc(t.text)}</h3><div style="white-space:pre-line;font-size:13px;line-height:1.7;max-height:400px;overflow-y:auto;padding:12px;background:var(--bg-input);border-radius:8px;">${esc(c.text)}</div>${locMissingHintHtml(note, ['title', 'content'], viewLang)}`;
+    const html = `<div style="margin-bottom:8px;font-size:11px;color:var(--text-muted);">Course: ${course ? course.name : '—'} | Lesson: ${lesson ? locTitle(lesson, viewLang).text : 'General'}</div><h3 style="color:var(--accent);margin-bottom:12px;">${esc(t.text)}</h3><div style="white-space:pre-line;font-size:13px;line-height:1.7;max-height:400px;overflow-y:auto;padding:12px;background:var(--bg-input);border-radius:8px;">${noteContentToHtml(c.text)}</div>${locMissingHintHtml(note, ['title', 'content'], viewLang)}`;
     showModal(t.text, html, `<button class="btn btn-success" onclick="sendNoteWhatsApp('${id}')">📱 Send via WhatsApp</button> <button class="btn btn-outline" onclick="copyNote('${id}')">📋 Copy</button> <button class="btn btn-outline" onclick="downloadNote('${id}', 'doc')">📄 Download (.doc)</button> <button class="btn btn-outline" onclick="downloadNote('${id}', 'pdf')">⬇ Download PDF</button>`);
 }
 async function copyNote(id) {
     const note = await dbGet('notes', id);
     if (!note) return;
-    const text = locContent(note, window._noteViewLang).text;
+    const text = noteContentToPlainText(locContent(note, window._noteViewLang).text);
     try {
         await navigator.clipboard.writeText(text);
         showToast('Note copied to clipboard!');
@@ -23361,7 +23621,7 @@ async function downloadNote(id, format = 'txt') {
  ${logoUrl ? `<img class="logo" src="${logoUrl}" alt="Logo">` : `<div style="width:60px;height:60px;margin:0 auto 8px;border-radius:50%;background:${accentColor};color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:20px;">${initials}</div>`}
  <h1>${schoolName}</h1><h2>${nt}</h2></div>
  <div class="meta">${course ? course.name : 'Course'}${lesson ? ' &mdash; ' + locTitle(lesson, window._noteViewLang).text : ''} &mdash; ${date}</div>
- <div class="content">${nc}</div>
+ <div class="content">${noteContentToHtml(nc)}</div>
  <div class="footer">Generated by ${schoolName} &mdash; ${new Date().toLocaleDateString()}</div>
  </body></html>`;
         const w = window.open('', '_blank');
@@ -23386,7 +23646,7 @@ body{font-family:'Segoe UI',Arial,sans-serif;margin:40px;color:#1e293b;}
 ${logoUrl ? `<img class="logo" src="${logoUrl}" alt="Logo">` : `<div style="width:60px;height:60px;margin-bottom:8px;border-radius:50%;background:${accentColor};color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:20px;">${initials}</div>`}
 <h1>${schoolName}</h1><h2>${nt}</h2></div>
 <div class="meta">${course ? course.name : 'Course'}${lesson ? ' &mdash; ' + locTitle(lesson, window._noteViewLang).text : ''} &mdash; ${date}</div>
-<div class="content">${nc}</div>
+<div class="content">${noteContentToHtml(nc)}</div>
 <div class="footer">Generated by ${schoolName} &mdash; ${new Date().toLocaleDateString()}</div>
 </body></html>`;
         const blob = new Blob([html], { type: 'application/msword' });
@@ -23400,7 +23660,7 @@ ${logoUrl ? `<img class="logo" src="${logoUrl}" alt="Logo">` : `<div style="widt
         URL.revokeObjectURL(url);
         showToast('Note downloaded as .doc');
     } else {
-        const text = `${schoolName}\n${nt}\n${course ? course.name : 'Course'}${lesson ? ' - ' + locTitle(lesson, window._noteViewLang).text : ''} - ${date}\n\n${nc}\n\nGenerated by ${schoolName} - ${new Date().toLocaleDateString()}`;
+        const text = `${schoolName}\n${nt}\n${course ? course.name : 'Course'}${lesson ? ' - ' + locTitle(lesson, window._noteViewLang).text : ''} - ${date}\n\n${noteContentToPlainText(nc)}\n\nGenerated by ${schoolName} - ${new Date().toLocaleDateString()}`;
         const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -23441,7 +23701,7 @@ async function doSendNoteWhatsApp(id) {
     if (!targets.length) return showToast('No recipients with phone numbers!');
     const branding = await dbGet('settings', 'branding');
     const schoolName = branding ? branding.schoolName : 'College Management System';
-    const fullMessage = `${prefix ? prefix + '\n\n' : ''}📚 *${locTitle(note, window._noteViewLang).text}*\n\n${locContent(note, window._noteViewLang).text}\n\n— ${schoolName}`;
+    const fullMessage = `${prefix ? prefix + '\n\n' : ''}📚 *${locTitle(note, window._noteViewLang).text}*\n\n${noteContentToPlainText(locContent(note, window._noteViewLang).text)}\n\n— ${schoolName}`;
     const noteLabel = 'Note: ' + locTitle(note, window._noteViewLang).text;
     closeModal();
     try {
@@ -23477,7 +23737,7 @@ async function renderNotes() {
         const course = courses.find(c => c.id === n.courseId);
         const lesson = lessons.find(l => l.id === n.lessonId);
         const nt = locTitle(n).text;
-        const nc = locContent(n).text;
+        const nc = noteContentToPlainText(locContent(n).text);
         const swBadge = hasSw(n, ['title', 'content'])
             ? ' <span class="badge badge-success" style="font-size:9px;" title="Has a Kiswahili version">SW</span>'
             : ' <span class="badge" style="font-size:9px;background:rgba(100,116,139,.18);color:var(--text-muted);" title="No Kiswahili version yet — open the note and press Translate to Kiswahili">EN</span>';
@@ -28392,7 +28652,7 @@ async function performSmartSearch(query) {
     const notes = await dbGetAll('notes');
     // A note is found in EITHER language.
     const nMatches = notes.filter(n => [n.title, n.titleSw, n.content, n.contentSw].some(t => String(t || '').toLowerCase().includes(q)));
-    if (nMatches.length) results.push({ category: 'Notes', items: nMatches.slice(0, 5).map(n => ({ label: 'Note', text: locTitle(n).text, sub: (locContent(n).text || '').substring(0, 60) + '...', action: () => { showScreen('notes'); }, })) });
+    if (nMatches.length) results.push({ category: 'Notes', items: nMatches.slice(0, 5).map(n => ({ label: 'Note', text: locTitle(n).text, sub: noteContentToPlainText(locContent(n).text || '').substring(0, 60) + '...', action: () => { showScreen('notes'); }, })) });
     const lessons = await dbGetAll('lessons');
     const lMatches = lessons.filter(l => [l.title, l.titleSw, l.description, l.descriptionSw].some(t => String(t || '').toLowerCase().includes(q)));
     if (lMatches.length) results.push({ category: 'Lessons', items: lMatches.slice(0, 5).map(l => ({ label: 'Lesson', text: locTitle(l).text, sub: (locDesc(l).text || '').substring(0, 60) + '...', action: () => { showScreen('lessons'); }, })) });

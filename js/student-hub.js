@@ -3882,7 +3882,9 @@ async function viewHubLessonNote(lessonId, courseId) {
             }
         }
 
-        const contentEscaped = esc(content);
+        const plainContent = (typeof noteContentToPlainText === 'function' ? noteContentToPlainText(content) : content);
+        const contentHtml = (typeof noteContentToHtml === 'function' ? noteContentToHtml(content) : esc(content));
+        const contentEscaped = esc(plainContent);
         const safeContent = contentEscaped.replace(/`/g, '\\`').replace(/\$/g, '\\$').replace(/\\/g, '\\\\');
         // The first video SLOT in the learner's language (English fallback).
         const _hubSlots = hubLessonVideos(lesson);
@@ -3911,7 +3913,7 @@ async function viewHubLessonNote(lessonId, courseId) {
                 </div>
                 ${_isStudentHub ? `<div style="margin:0 0 16px;"><div style="height:8px;background:var(--bg-input);border-radius:4px;overflow:hidden;"><div id="drip-read-bar" style="height:100%;width:${dripReadDone ? 100 : Math.min(100, Math.round(dripStartSecs / Math.max(1, dripReqSecs) * 100))}%;background:linear-gradient(90deg,var(--success),var(--accent));transition:width 0.5s;"></div></div></div>` : ''}
                 ${swHintHtml}
-                <div style="font-family:Georgia,'Times New Roman',serif;font-size:16px;line-height:1.85;color:var(--text);white-space:pre-line;padding:0 0 24px 0;border-bottom:1px solid var(--border);">${contentEscaped}</div>
+                <div style="font-family:Georgia,'Times New Roman',serif;font-size:16px;line-height:1.85;color:var(--text);white-space:pre-line;padding:0 0 24px 0;border-bottom:1px solid var(--border);">${contentHtml}</div>
                 ${videoHtml ? `<div style="margin-top:20px;">${videoHtml}</div>` : ''}
                 ${quizAlertHtml ? `<div style="margin-top:16px;">${quizAlertHtml}</div>` : ''}
                 <div style="display:flex;justify-content:space-between;gap:8px;margin-top:20px;flex-wrap:wrap;">
@@ -3996,7 +3998,9 @@ async function viewHubNote(noteId) {
         const nTitle = locTitle(note).text;
         const nContent = locContent(note).text;
         const readTime = estimateReadTime(nContent || '');
-        const safeContent = esc(nContent || '').replace(/`/g, '\\`').replace(/\$/g, '\\$').replace(/\\/g, '\\\\');
+        const nPlain = (typeof noteContentToPlainText === 'function' ? noteContentToPlainText(nContent || '') : (nContent || ''));
+        const nHtml = (typeof noteContentToHtml === 'function' ? noteContentToHtml(nContent || '') : esc(nContent || ''));
+        const safeContent = esc(nPlain).replace(/`/g, '\\`').replace(/\$/g, '\\$').replace(/\\/g, '\\\\');
         const swHintHtml = (appLang() === 'sw' && locContent(note, 'sw').missing)
             ? '<div style="font-size:11px;color:var(--text-muted);font-style:italic;margin-bottom:8px;">Kiswahili version not available yet — showing English.</div>' : '';
         const html = `
@@ -4008,7 +4012,7 @@ async function viewHubNote(noteId) {
                     <span>📅 ${formatDate(note.createdAt)}</span>
                 </div>
                 ${swHintHtml}
-                <div style="font-family:Georgia,'Times New Roman',serif;font-size:16px;line-height:1.85;color:var(--text);white-space:pre-line;">${esc(nContent || '')}</div>
+                <div style="font-family:Georgia,'Times New Roman',serif;font-size:16px;line-height:1.85;color:var(--text);white-space:pre-line;">${nHtml}</div>
             </div>
         `;
         showModal('📄 ' + nTitle, html, `<button class="btn btn-outline" onclick="hubPrintNote()">🖨 Print</button> <button class="btn btn-outline" onclick="hubCopyNote(\`${safeContent}\`)">📋 Copy</button> <button class="btn btn-outline" onclick="downloadNote('${note.id}','pdf')">⬇ PDF</button>`);
