@@ -4403,9 +4403,20 @@ async function viewHubLessonNote(lessonId, courseId, opts) {
         } catch (e) {}
 
         const noteId = note ? note.id : null;
+        // For survey lessons: once reading is done, the green button should launch
+        // the survey instead of closing the lesson. This removes the "nothing happens"
+        // dead end after finishing the introduction.
+        let _modalFooterBtn = '';
+        if (surveyCfg && _isStudentHub && dripReadDone && !hubSurveyDone(_comp)) {
+            _modalFooterBtn = '<button class="btn btn-success" onclick="hubSurveyStart()" style="width:100%;font-size:16px;padding:14px 22px;background:var(--accent);color:#fff;border:none;border-radius:10px;font-weight:800;box-shadow:0 2px 10px rgba(0,0,0,0.15);">➜ Start Survey →</button>';
+        } else if (me && !dripReadDone) {
+            _modalFooterBtn = '<button class="btn btn-outline" onclick="closeModal();">Close (reading timer pauses)</button>';
+        } else {
+            _modalFooterBtn = '<button class="btn btn-success" onclick="closeModal();renderStudentHub();">✓ Marked as Read</button>';
+        }
         let _modalShown = false;
         try {
-            showModal('📖 ' + locTitle(lesson).text, html, `<button class="btn btn-outline" onclick="hubPrintNote()">🖨 Print</button> <button class="btn btn-outline" onclick="hubCopyNote(\`${safeContent}\`)">📋 Copy</button> ${noteId ? `<button class="btn btn-outline" onclick="downloadNote('${noteId}','pdf')">⬇ PDF</button>` : `<button class="btn btn-outline" onclick="hubDownloadText(\`${safeContent}\`,'${esc(locTitle(lesson).text)}')">⬇ PDF</button>`} ${(me && !dripReadDone) ? '<button class="btn btn-outline" onclick="closeModal();">Close (reading timer pauses)</button>' : '<button class="btn btn-success" onclick="closeModal();renderStudentHub();">✓ Marked as Read</button>'}`);
+            showModal('📖 ' + locTitle(lesson).text, html, `<button class="btn btn-outline" onclick="hubPrintNote()">🖨 Print</button> <button class="btn btn-outline" onclick="hubCopyNote(\`${safeContent}\`)">📋 Copy</button> ${noteId ? `<button class="btn btn-outline" onclick="downloadNote('${noteId}','pdf')">⬇ PDF</button>` : `<button class="btn btn-outline" onclick="hubDownloadText(\`${safeContent}\`,'${esc(locTitle(lesson).text)}')">⬇ PDF</button>`} ${_modalFooterBtn}`);
             _modalShown = true;
         } catch (modalErr) {
             console.error('viewHubLessonNote showModal error:', modalErr);
