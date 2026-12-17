@@ -3591,9 +3591,16 @@ function hubSurveyTakeHtml(st) {
         ${bodyHtml}
     </div>`;
 }
+function _hubSurveyLearnerName() {
+    try {
+        const cu = JSON.parse(sessionStorage.getItem('currentUser') || '{}');
+        return String(cu && (cu.name || cu.username || cu.studentId || cu.id || 'Learner')).trim() || 'Learner';
+    } catch (e) { return 'Learner'; }
+}
 function hubSurveyResultHtml(st) {
     const r = st.result || {};
     const I = r.interpretation || {};
+    const learner = _hubSurveyLearnerName();
     const colors = { choleric: '#dc2626', sanguine: '#d97706', melancholic: '#6d28d9', phlegmatic: '#0f766e' };
     const cards = (Array.isArray(I.cards) && I.cards.length)
         ? I.cards
@@ -3623,12 +3630,12 @@ function hubSurveyResultHtml(st) {
             <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:var(--accent);text-transform:uppercase;">Your Temperament Profile</div>
             ${completed ? `<div style="font-size:10px;color:var(--text-muted);">Completed ${esc(completed)}</div>` : ''}
         </div>
-        <h3 style="margin:6px 0 3px;font-size:23px;color:var(--text);line-height:1.25;">${esc(I.profileName || 'Your Temperament Blend')}</h3>
+        <h3 style="margin:6px 0 3px;font-size:23px;color:var(--text);line-height:1.25;">${esc(I.profileName || 'Your Temperament Blend')} <span style="font-size:12px;font-weight:600;color:var(--text-muted);">— ${esc(learner)}</span></h3>
         <div style="font-size:12.5px;color:var(--accent);font-weight:700;">${esc(I.subtitle || '')}</div>
         <p style="font-size:13.5px;line-height:1.75;color:var(--text);margin:10px 0 14px;">${esc(I.summary || '')}</p>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin-bottom:8px;">${cardsHtml}</div>
         <div style="font-size:10.5px;color:var(--text-muted);line-height:1.5;margin-bottom:14px;">${esc(I.percentNote || '')}</div>
-        ${Array.isArray(I.strengths) && I.strengths.length ? `<div style="border:1px solid var(--border);border-radius:9px;padding:12px;background:var(--bg);margin-bottom:10px;"><div style="font-weight:800;font-size:12px;color:var(--accent);text-transform:uppercase;letter-spacing:.4px;">⭐ Your Strengths</div><ul style="margin:7px 0 0;padding-left:20px;font-size:13px;line-height:1.65;color:var(--text);">${list(I.strengths)}</ul></div>` : ''}
+        ${Array.isArray(I.strengths) && I.strengths.length ? `<div style="border:1px solid var(--border);border-radius:9px;padding:12px;background:var(--bg);margin-bottom:10px;"><div style="font-weight:800;font-size:12px;color:var(--accent);text-transform:uppercase;letter-spacing:.4px;">⭐ ${esc(learner)}'s Strengths</div><ul style="margin:7px 0 0;padding-left:20px;font-size:13px;line-height:1.65;color:var(--text);">${list(I.strengths)}</ul></div>` : ''}
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-bottom:10px;">
             ${section('💼', 'At Work', I.work)}
             ${section('🏠', 'In Family & Relationships', I.family)}
@@ -3636,7 +3643,7 @@ function hubSurveyResultHtml(st) {
             ${section('🪞', 'Self-Awareness', I.selfAwareness)}
         </div>
         ${section('🌱', 'Your Growth Edge', I.growth)}
-        ${I.encouragement ? `<div style="margin:10px 0;padding:13px 14px;border-left:4px solid var(--accent);border-radius:8px;background:var(--bg);font-size:13.5px;line-height:1.7;font-style:italic;color:var(--text);"><b style="font-style:normal;">🌟 Encouragement:</b> ${esc(I.encouragement)}</div>` : ''}
+        ${I.encouragement ? `<div style="margin:10px 0;padding:13px 14px;border-left:4px solid var(--accent);border-radius:8px;background:var(--bg);font-size:13.5px;line-height:1.7;font-style:italic;color:var(--text);"><b style="font-style:normal;">🌟 Encouragement for ${esc(learner)}:</b> ${esc(I.encouragement)}</div>` : ''}
         ${Array.isArray(I.reflectionPrompts) && I.reflectionPrompts.length ? `<div style="border:1px solid var(--border);border-radius:9px;padding:12px;background:var(--bg);margin-bottom:10px;"><div style="font-weight:800;font-size:12px;color:var(--accent);text-transform:uppercase;letter-spacing:.4px;">💭 Questions for Reflection</div><ul style="margin:7px 0 0;padding-left:20px;font-size:13px;line-height:1.65;color:var(--text);">${list(I.reflectionPrompts)}</ul></div>` : ''}
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;">
             <button type="button" class="btn btn-outline" onclick="hubSurveyRetake()">↻ Retake Survey</button>
