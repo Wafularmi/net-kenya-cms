@@ -11,6 +11,7 @@ const QRCode = require('qrcode');
 const WebSocket = require('ws');
 const dripEngine = require('./drip-engine');
 const courseGate = require('./course-gate');
+const temperament = require('./temperament-survey');
 
 // ---- Lightweight performance telemetry -----------------------------------
 // Maintenance AI uses this to find slow routes and narrow bottlenecks. It is
@@ -3819,7 +3820,7 @@ const STUDENT_LESSON_FIELDS = [
     'videoUrl', 'videoLang', 'videos',
     'published', 'publishAt', 'releaseMode', 'virtualEnabled', 'virtualRoom',
     'virtualPassword', 'virtualScheduled', 'virtualRecording', 'virtualLobby',
-    'virtualTrainer', 'createdAt', 'updatedAt'
+    'virtualTrainer', 'survey', 'createdAt', 'updatedAt'
 ];
 // Only short fields travel in the list: the note BODY (content / contentSw) is
 // fetched lazily when the learner opens the note, exactly as before.
@@ -11557,6 +11558,160 @@ function decodeHtmlEntities(s) {
             } catch (e) {
                 console.error('drip sync error:', e && e.message);
                 json(res, 500, { error: e.message || 'Drip sync failed' });
+            }
+        });
+        return true;
+    }
+
+    // Temperament Survey (Lesson 7) — GET/POST /api/temperament-survey
+    // The 80 questions, Table 1 key and Table 2 conversion live in
+    // temperament-survey.js. Scoring is always server-authoritative; results
+    // are stored on the learner's existing lessonCompletions row (no new store).
+    if (parts.length === 2 && parts[1] === 'temperament-survey' && (req.method === 'GET' || req.method === 'POST')) {
+        if (isMaintenanceActive() && !isAdminRequest(req)) return maintenanceBlocked(res);
+        const user = getRequestUser(req);
+        if (!user) return json(res, 401, { error: 'Unauthorized' });
+        const E = dripEngine;
+        const T = temperament;
+        const findSurveyLesson = (id) => (db.lessons || []).find(l => l && String(l.id) === String(id) && T.isSurveyLesson(l));
+        const studentLessonAccess = (lesson, sid) => {
+            if (!lesson) return { ok: false, error: 'Lesson not found', status: 404 };
+            if (user.role !== 'student') return { ok: true };
+            if (lesson.published === false) return { ok: false, error: 'This lesson is not available yet.', status: 403, code: 'lesson_locked' };
+            const cid = String(lesson.courseId || '');
+            if (cid) {
+                const ga = courseGate.courseAccess(db, sid, cid);
+                if (!ga.ok) return { ok: false, error: courseGate.lockedMessage(ga), status: 403, code: 'course_locked' };
+            }
+            const mode = E.dripModeOfLesson(lesson);
+            if (mode === 'date' && lesson.publishAt && new Date(lesson.publishAt).getTime() > Date.now()) {
+                return { ok: false, error: 'This lesson is not available yet.', status: 403, code: 'lesson_locked' };
+            }
+            if (mode === 'drip') {
+                const unlocked = (db.lessonUnlocks || []).some(r => r && String(r.studentId) === String(sid) && String(r.lessonId) === String(lesson.id));
+                const compNow = (db.lessonCompletions || []).find(r => r && String(r.studentId) === String(sid) && String(r.lessonId) === String(lesson.id));
+                if (!unlocked && !(compNow && compNow.completedAt)) {
+                    return { ok: false, error: 'This lesson is locked. Complete the earlier steps first.', status: 403, code: 'lesson_locked' };
+                }
+            }
+            return { ok: true };
+        };
+        const resultPayload = (comp) => {
+            if (!comp || !comp.temperamentResult) return null;
+            const out = T.decorateResult(Object.assign({}, comp.temperamentResult, {
+                completedAt: comp.temperamentResult.completedAt || comp.temperamentCompletedAt || null
+            }));
+            if (out && !out.completedAt) out.completedAt = comp.temperamentCompletedAt || null;
+            return out;
+        };
+        if (req.method === 'GET') {
+            const lessonId = urlObj.searchParams.get('lessonId') || '';
+            if (!lessonId) return json(res, 400, { error: 'lessonId required' });
+            const lesson = findSurveyLesson(lessonId);
+            if (!lesson) return json(res, 404, { error: 'Temperament survey not found for this lesson' });
+            const sid = user.role === 'student' ? (serverStudentId(user) || '') : '';
+            if (user.role === 'student') {
+                if (!sid) return json(res, 403, { error: 'Student not identified' });
+                const access = studentLessonAccess(lesson, sid);
+                if (!access.ok) return json(res, access.status || 403, { error: access.error, code: access.code || undefined });
+            }
+            let result = null, completedAt = null;
+            if (sid) {
+                const comp = (db.lessonCompletions || []).find(r => r && String(r.studentId) === String(sid) && String(r.lessonId) === String(lesson.id));
+                if (comp && comp.temperamentResult) {
+                    result = resultPayload(comp);
+                    completedAt = comp.temperamentCompletedAt || (result && result.completedAt) || null;
+                    if (result) result.completedAt = completedAt;
+                }
+            }
+            return json(res, 200, {
+                ok: true,
+                lessonId: String(lesson.id),
+                config: T.publicConfig(lesson),
+                questions: T.publicQuestions(),
+                options: ['YES', 'NO'],
+                result,
+                completedAt
+            });
+        }
+        // POST /api/temperament-survey — learner submits all 80 answers.
+        let raw = '';
+        let tooBig = false;
+        req.on('data', c => { raw += c; if (raw.length > 100000) tooBig = true; });
+        req.on('end', () => {
+            try {
+                if (tooBig) return json(res, 413, { error: 'Survey submission too large' });
+                if (user.role !== 'student') return json(res, 403, { error: 'Only learners can submit the temperament survey' });
+                const sid = serverStudentId(user) || '';
+                if (!sid) return json(res, 403, { error: 'Student not identified' });
+                let parsed;
+                try { parsed = JSON.parse(raw || '{}'); } catch (e) { return json(res, 400, { error: 'Invalid request body' }); }
+                const lessonId = parsed.lessonId != null ? String(parsed.lessonId) : '';
+                if (!lessonId) return json(res, 400, { error: 'lessonId required' });
+                const lesson = findSurveyLesson(lessonId);
+                if (!lesson) return json(res, 404, { error: 'Temperament survey not found for this lesson' });
+                const access = studentLessonAccess(lesson, sid);
+                if (!access.ok) return json(res, access.status || 403, { error: access.error, code: access.code || undefined });
+                const check = T.validateAnswers(parsed.answers);
+                if (!check.ok) {
+                    const remaining = check.missing.length + check.invalid.length;
+                    return json(res, 400, {
+                        error: 'Please answer all 80 questions with YES or NO. ' + remaining + ' question' + (remaining === 1 ? '' : 's') + ' still need' + (remaining === 1 ? 's' : '') + ' an answer.',
+                        code: 'incomplete_answers',
+                        missing: check.missing,
+                        invalid: check.invalid
+                    });
+                }
+                const scored = T.scoreTemperament(check.answers);
+                const now = new Date().toISOString();
+                db.lessonCompletions = db.lessonCompletions || [];
+                db.lessonUnlocks = db.lessonUnlocks || [];
+                let comp = db.lessonCompletions.find(r => r && String(r.studentId) === String(sid) && String(r.lessonId) === String(lesson.id));
+                if (!comp) {
+                    comp = { id: E.dripRecId('LC', sid, lesson.id), studentId: String(sid), lessonId: String(lesson.id), courseId: String(lesson.courseId || ''), readSecs: 0 };
+                    db.lessonCompletions.push(comp);
+                }
+                const prevCompletedAt = comp.completedAt || null;
+                comp.temperamentResult = {
+                    version: T.VERSION,
+                    completedAt: now,
+                    answers: check.answers,
+                    raw: scored.raw,
+                    percent: scored.percent,
+                    ranked: scored.ranked,
+                    blend: scored.blend,
+                    primary: scored.primary,
+                    secondary: scored.secondary,
+                    gap: scored.gap,
+                    isBlended: scored.isBlended,
+                    balanced: scored.balanced
+                };
+                comp.temperamentCompletedAt = now;
+                // Re-evaluate authoritatively (the survey is now required for this
+                // lesson) and sweep the drip chain so the next lesson can unlock.
+                const evaled = E.dripEvalCompletion(db, sid, lesson);
+                if (!evaled.completedAt && prevCompletedAt) evaled.completedAt = prevCompletedAt;
+                const sweep = E.dripSweep(db, sid, String(lesson.courseId || ''));
+                try { broadcastLearnerChange('lessonCompletions', [{ studentId: sid }]); } catch (e) {}
+                if (sweep.changed) { try { broadcastLearnerChange('lessonUnlocks', [{ studentId: sid }]); } catch (e) {} }
+                try { courseGate.invalidate(); } catch (e) {}
+                saveDB();
+                const maps = E.dripMapsFor(db, sid);
+                const result = resultPayload(evaled);
+                json(res, 200, {
+                    ok: true,
+                    result,
+                    completion: evaled,
+                    justCompleted: !!evaled.justCompleted || (!prevCompletedAt && !!evaled.completedAt),
+                    unlocks: maps.unlocks,
+                    completions: maps.completions,
+                    paces: maps.paces,
+                    fee: sweep.fee,
+                    next: E.dripNextInfo(db, sid, String(lesson.courseId || ''), lesson.id)
+                });
+            } catch (e) {
+                console.error('temperament survey error:', e && e.message);
+                json(res, 500, { error: 'Unable to save survey result' });
             }
         });
         return true;

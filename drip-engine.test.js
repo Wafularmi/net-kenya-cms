@@ -233,5 +233,36 @@ console.log('\n10) same-unit parts unlock instantly; next unit waits for the bre
   ok('Lesson 2 waits for the paced break after the unit', !db.lessonUnlocks.some(u => u.lessonId === 'L2') && E.dripNextInfo(db, 'S1', 'C1', 'L1V1').reason === 'pace');
 }
 
+// ---------- 11. temperament survey is a required lesson step ----------
+console.log('\n11) temperament survey lesson completes only after the survey result is saved');
+{
+  const survey = { type: 'temperament', enabled: true, layout: 'single', pageSize: 10 };
+  const db = makeDb({
+    courses: [fastCourse()],
+    lessons: [lesson('L1', 1, { survey }), lesson('L2', 2)],
+    notes: [{ id: 'N1', lessonId: 'L1', content: 'Read this introduction before taking the temperament survey.' }]
+  });
+  E.dripSweep(db, 'S1', 'C1');
+  ok('survey lesson is marked survey-required', E.dripLessonSurveyRequired(db.lessons[0]) === true && E.dripLessonSurveyRequired(db.lessons[1]) === false);
+  db.lessonCompletions.push(comp('S1', 'L1', { readSecs: 9999, requiredSecs: 15, readDoneAt: new Date().toISOString() }));
+  let c = E.dripEvalCompletion(db, 'S1', db.lessons[0]);
+  E.dripSweep(db, 'S1', 'C1');
+  ok('reading alone does not complete a survey lesson', !c.completedAt && c.surveyRequired === true && c.surveyState === 'pending', c);
+  ok('next lesson stays locked until the survey is submitted', !db.lessonUnlocks.some(u => u.lessonId === 'L2'));
+
+  c.temperamentCompletedAt = new Date().toISOString();
+  c.temperamentResult = { primary: 'choleric', raw: { choleric: 12 }, percent: { choleric: 35 }, ranked: [{ name: 'choleric', raw: 12, percent: 35 }] };
+  c = E.dripEvalCompletion(db, 'S1', db.lessons[0]);
+  ok('saved survey result completes the lesson', !!c.completedAt && c.surveyState === 'done', c);
+  E.dripSweep(db, 'S1', 'C1');
+  ok('next lesson unlocks after survey completion (instant pace)', db.lessonUnlocks.some(u => u.lessonId === 'L2'));
+
+  // lessons without a survey are untouched
+  const db2 = makeDb({ courses: [fastCourse()], lessons: [lesson('L1', 1)], notes: [{ id: 'N1', lessonId: 'L1', content: 'Notes here.' }] });
+  db2.lessonCompletions.push(comp('S1', 'L1', { readSecs: 9999, requiredSecs: 15 }));
+  const c2 = E.dripEvalCompletion(db2, 'S1', db2.lessons[0]);
+  ok('non-survey lesson completes normally with surveyState none', !!c2.completedAt && c2.surveyState === 'none', c2);
+}
+
 console.log('\n' + (fails ? fails + ' FAILURE(S)' : 'ALL TESTS PASSED'));
 process.exit(fails ? 1 : 0);

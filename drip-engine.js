@@ -520,10 +520,20 @@ function dripVideoDone(comp) {
     return seen >= dur * DRIP_VIDEO_RATIO;
 }
 
+// A temperament-survey lesson is only complete once its survey result has been
+// saved by the server. Lessons without `survey.enabled` are unaffected.
+function dripLessonSurveyRequired(lesson) {
+    return !!(lesson && lesson.survey && lesson.survey.enabled === true && (!lesson.survey.type || lesson.survey.type === 'temperament'));
+}
+function dripSurveyDone(comp) {
+    return !!(comp && comp.temperamentCompletedAt && comp.temperamentResult);
+}
+
 // Recompute a learner's completion for one lesson (read time + video watch +
-// linked quizzes). Returns the upserted completion row and whether it just
-// flipped to complete. An already-stamped completedAt is never revoked, so
-// adding a video to a lesson later cannot un-complete work already done.
+// linked quizzes + optional survey). Returns the upserted completion row and
+// whether it just flipped to complete. An already-stamped completedAt is never
+// revoked, so adding a video/survey to a lesson later cannot un-complete work
+// already done.
 function dripEvalCompletion(db, sid, lesson, opts) {
     opts = opts || {};
     db.lessonCompletions = db.lessonCompletions || [];
@@ -546,6 +556,8 @@ function dripEvalCompletion(db, sid, lesson, opts) {
     const quizPassed = !q.required || q.passed;
     const quizOverlooked = !!(q.required && q.skipped);
     const quizDone = quizPassed || quizOverlooked;
+    const surveyRequired = dripLessonSurveyRequired(lesson);
+    const surveyDone = !surveyRequired || dripSurveyDone(comp);
     if (q.best >= 0) comp.quizBest = q.best;
     comp.quizAttemptsUsed = q.attemptsUsed || 0;
     comp.quizRetriesLeft = q.retriesLeft || 0;
@@ -554,7 +566,9 @@ function dripEvalCompletion(db, sid, lesson, opts) {
     if (videoRequired) comp.videoRequired = true;
     if (videoDone && videoRequired && !comp.videoDoneAt) comp.videoDoneAt = now;
     if (quizPassed && !comp.quizPassedAt) comp.quizPassedAt = now;
-    if (readDone && videoDone && quizDone && !comp.completedAt) comp.completedAt = now;
+    if (surveyRequired) comp.surveyRequired = true;
+    if (surveyDone && surveyRequired && !comp.surveyDoneAt) comp.surveyDoneAt = comp.temperamentCompletedAt || now;
+    if (readDone && videoDone && quizDone && surveyDone && !comp.completedAt) comp.completedAt = now;
     comp.justCompleted = !wasComplete && !!comp.completedAt;
     if (opts.resetForRepeat) {
         comp.readSecs = 0; comp.readDoneAt = null; comp.quizPassedAt = null; comp.quizBest = undefined; comp.completedAt = null;
@@ -568,6 +582,7 @@ function dripEvalCompletion(db, sid, lesson, opts) {
     comp.quizState = q.required
         ? (q.passed ? 'passed' : (q.skipped ? 'overlooked' : (q.retriesLeft > 0 ? 'retry' : 'failed')))
         : 'none';
+    comp.surveyState = !surveyRequired ? 'none' : (surveyDone ? 'done' : 'pending');
     const idx = db.lessonCompletions.findIndex(r => String(r.studentId) === String(sid) && String(r.lessonId) === String(lesson.id));
     if (idx >= 0) db.lessonCompletions[idx] = comp; else db.lessonCompletions.push(comp);
     return comp;
@@ -731,6 +746,7 @@ module.exports = {
     dripEffectivePace, dripPacesFor, dripPaceMs,
     dripGroupOfLesson, dripSameLessonUnit,
     dripLessonVideo, dripVideoTrackable, dripVideoRequired, dripVideoDone,
+    dripLessonSurveyRequired, dripSurveyDone,
     dripLessonVideos, dripRequiredVideos, dripVideoStates, dripVideosDone, dripRecordVideoProgress,
     dripVideoLang,
     dripLessonHasMedia, dripLessonReadDone, dripLessonMediaDone, dripCourseStep,

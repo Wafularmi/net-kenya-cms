@@ -19453,6 +19453,7 @@ async function renderLessons() {
         const schedBadge = scheduled ? ' <span class="badge badge-info" style="font-size:9px;" title="Auto-publishes">⏳ ' + fmtPublishAt(l.publishAt) + '</span>' : '';
         const lmode = (l.releaseMode || (l.publishAt ? 'date' : 'immediate'));
         const modeBadge = lmode === 'drip' ? ' <span class="badge" style="font-size:9px;background:#e0e7ff;color:#3730a3;" title="Sequenced: unlocks per learner after the previous lesson + course pacing + fees">🔗 SEQUENCED</span>' : '';
+        const surveyBadge = (l.survey && l.survey.enabled === true) ? ' <span class="badge" style="font-size:9px;background:#f3e8ff;color:#6b21a8;" title="Temperament Survey lesson — ' + esc((l.survey.layout === 'single' ? 'one question per screen' : (l.survey.layout === 'all' ? 'all questions on one page' : (l.survey.pageSize || 10) + ' questions per page'))) + '">📝 SURVEY</span>' : '';
         const lTitle = locTitle(l).text;
         const lDesc = locDesc(l).text;
         const swBadge = hasSw(l, ['title', 'description', 'reference'])
@@ -19460,7 +19461,7 @@ async function renderLessons() {
             : ' <span class="badge" style="font-size:9px;background:rgba(100,116,139,.18);color:var(--text-muted);" title="No Kiswahili version yet — open the lesson and press Translate to Kiswahili">EN</span>';
         const videoLangs = (Array.isArray(l.videos) ? l.videos : []).filter(v => v && v.lang === 'sw').length + (l.videoLang === 'sw' ? 1 : 0);
         const swVideoBadge = videoLangs ? ' <span class="badge badge-info" style="font-size:9px;" title="Kiswahili video version">🎬SW</span>' : '';
-        return `<tr><td>${l.order || idx + 1}</td><td><b>${esc(lTitle)}</b>${swBadge}${swVideoBadge}${isPublished ? (schedBadge + modeBadge) : ' <span class="badge badge-warning" style="font-size:9px;">DRAFT</span>'}${l.videoUrl || (Array.isArray(l.videos) && l.videos.length) ? ' <span style="font-size:13px;" title="Has video(s)">🎬</span>' : ''}</td><td style="font-size:12px;color:var(--text-muted);">${esc(lDesc.substring(0, 80))}${lDesc.length > 80 ? '...' : ''}</td><td><span class="badge badge-info">${lessonNotes} note${lessonNotes !== 1 ? 's' : ''}</span></td><td><span class="badge badge-warning">${lessonQs} question${lessonQs !== 1 ? 's' : ''}</span></td><td><span class="badge badge-success">${lessonFiles} file${lessonFiles !== 1 ? 's' : ''}</span></td><td>${(l.videoUrl || (Array.isArray(l.videos) && l.videos.length)) ? `<button class="btn btn-outline btn-sm" onclick="viewStudentLesson('${l.id}')">▶ Watch</button> ` : ''}<button class="btn btn-${isPublished ? 'outline' : 'success'} btn-sm" onclick="toggleLessonPublish('${l.id}')" title="${isPublished ? 'Published — click to hide' : 'Draft — click to publish'}">${isPublished ? '✓ Live' : '🔒 Draft'}</button> <button class="btn btn-primary btn-sm" onclick="manageLesson('${l.id}')">Manage</button> <button class="btn btn-outline btn-sm" onclick="editLesson('${l.id}')">Edit</button> <button class="btn btn-danger btn-sm" onclick="deleteLesson('${l.id}')">Del</button></td></tr>`;
+        return `<tr><td>${l.order || idx + 1}</td><td><b>${esc(lTitle)}</b>${swBadge}${swVideoBadge}${isPublished ? (schedBadge + modeBadge) : ' <span class="badge badge-warning" style="font-size:9px;">DRAFT</span>'}${l.videoUrl || (Array.isArray(l.videos) && l.videos.length) ? ' <span style="font-size:13px;" title="Has video(s)">🎬</span>' : ''}${surveyBadge}</td><td style="font-size:12px;color:var(--text-muted);">${esc(lDesc.substring(0, 80))}${lDesc.length > 80 ? '...' : ''}</td><td><span class="badge badge-info">${lessonNotes} note${lessonNotes !== 1 ? 's' : ''}</span></td><td><span class="badge badge-warning">${lessonQs} question${lessonQs !== 1 ? 's' : ''}</span></td><td><span class="badge badge-success">${lessonFiles} file${lessonFiles !== 1 ? 's' : ''}</span></td><td>${(l.videoUrl || (Array.isArray(l.videos) && l.videos.length)) ? `<button class="btn btn-outline btn-sm" onclick="viewStudentLesson('${l.id}')">▶ Watch</button> ` : ''}<button class="btn btn-${isPublished ? 'outline' : 'success'} btn-sm" onclick="toggleLessonPublish('${l.id}')" title="${isPublished ? 'Published — click to hide' : 'Draft — click to publish'}">${isPublished ? '✓ Live' : '🔒 Draft'}</button> <button class="btn btn-primary btn-sm" onclick="manageLesson('${l.id}')">Manage</button> <button class="btn btn-outline btn-sm" onclick="editLesson('${l.id}')">Edit</button> <button class="btn btn-danger btn-sm" onclick="deleteLesson('${l.id}')">Del</button></td></tr>`;
     }).join('') || '<tr><td colspan="7" style="text-align:center;padding:40px;color:var(--text-muted);">No lessons yet. Click "+ Add Lesson" to create one.</td></tr>';
     courseSelect.addEventListener('change', renderLessons);
     document.getElementById('lesson-status-filter').addEventListener('change', renderLessons);
@@ -19541,23 +19542,70 @@ async function translateLessonToSwahili() {
     if (statusEl) statusEl.textContent = '✓ Kiswahili kimefaa. Angalia kisha uhakikishe.';
     showToast('Translated to Swahili — please review');
 }
-async function showLessonForm(lesson = null) {
+async function showLessonForm(lesson = null, opts = {}) {
     const courses = await dbGetAll('courses');
-    const isEdit = !!lesson;
-    const isPublished = lesson ? lesson.published !== false : false;
-    const relMode = lesson ? (lesson.releaseMode || (lesson.publishAt ? 'date' : 'immediate')) : 'immediate';
+    const presetSurvey = !!(opts && opts.temperamentPreset);
+    const template = lesson || (presetSurvey ? {
+        title: 'Lesson 7 - TEMPERAMENT SURVEY',
+        description: 'Discover your temperament blend and learn how it shapes the way you work, relate, and make decisions.',
+        order: 7,
+        releaseMode: 'immediate',
+        published: false,
+        survey: { type: 'temperament', enabled: true, layout: 'single', pageSize: 10 }
+    } : null);
+    const isEdit = !!(lesson && lesson.id);
+    const isPublished = template ? template.published !== false : false;
+    const relMode = template ? (template.releaseMode || (template.publishAt ? 'date' : 'immediate')) : 'immediate';
+    const survey = (template && template.survey && typeof template.survey === 'object') ? template.survey : {};
+    const surveyEnabled = survey.enabled === true;
+    const surveyLayout = ['single', 'paged', 'all'].indexOf(survey.layout) >= 0 ? survey.layout : 'single';
+    const surveyPageSize = Math.max(2, Math.min(20, parseInt(survey.pageSize, 10) || 10));
     // Restore any extra videos saved for this lesson (Video 1 stays on videoUrl).
     try { setTimeout(() => renderLessonVideoRows(lesson), 0); } catch (e) {}
-    const content = `<input type="hidden" id="lesson-edit-id" value="${lesson ? lesson.id : ''}"><div class="form-group"><label>Course *</label><select id="lesson-course-select" onchange="updateLessonDripHint()"><option value="">Select course...</option>${courses.map(c => `<option value="${c.id}" ${lesson && lesson.courseId === c.id ? 'selected' : ''}>${c.name} (${c.code})</option>`).join('')}</select></div>${lessonLangBlockHtml(lesson)}<div class="form-group"><label>🎬 Lesson Videos <span style="font-weight:400;font-size:11px;color:var(--text-muted);">(played one at a time, in this order)</span></label><input type="url" id="lesson-video" value="${lesson ? lesson.videoUrl || '' : ''}" placeholder="e.g., https://youtube.com/watch?v=... or direct .mp4 link" style="width:100%;" oninput="previewLessonVideo()"><div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap;"><span style="font-size:11px;color:var(--text-muted);">Video 1 language:</span><select id="lesson-video-lang" style="padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg-input);color:var(--text);font-size:12px;"><option value="en">English</option><option value="sw">Kiswahili</option></select><span style="font-size:11px;color:var(--text-muted);">Learners get the video in the language they selected.</span></div><div style="font-size:11px;color:var(--text-muted);margin-top:4px;">Embed a YouTube link or a direct video file URL. Students will see the video player in the lesson.</div><div id="lesson-video-preview" style="margin-top:8px;display:${lesson && lesson.videoUrl ? 'block' : 'none'};">${lesson && lesson.videoUrl ? embedVideo(lesson.videoUrl) : ''}</div><div style="margin-top:10px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;"><input type="text" id="lesson-video-extra-title" placeholder="Title for Video 2 (optional)" style="flex:1;min-width:170px;"><input type="url" id="lesson-video-extra" placeholder="Add a second video URL (optional)" style="flex:2;min-width:230px;"><button type="button" class="btn btn-outline btn-sm" onclick="addLessonVideoRow(document.getElementById('lesson-video-extra').value, document.getElementById('lesson-video-extra-title').value);document.getElementById('lesson-video-extra').value='';document.getElementById('lesson-video-extra-title').value='';">+ Add video</button></div><div id="lesson-video-rows" style="margin-top:8px;"></div><div style="font-size:11px;color:var(--text-muted);margin-top:6px;">Video 1 is the main URL above. Extra videos play in the order listed, and each opens only after the previous one is watched. To offer a Kiswahili version of a video, add it with the SAME Slot number as its English original and set its language to Kiswahili — learners then see one video in their own language, and watching either version completes that step.</div></div><div class="form-group"><label><input type="checkbox" id="lesson-virtual-enabled"  style="margin-right:6px;" onchange="toggleVirtualSettings('lesson-')"> <b>Enable Virtual Classroom</b></label></div>
+    const content = `<input type="hidden" id="lesson-edit-id" value="${lesson && lesson.id ? lesson.id : ''}"><div class="form-group"><label>Course *</label><select id="lesson-course-select" onchange="updateLessonDripHint()"><option value="">Select course...</option>${courses.map(c => `<option value="${c.id}" ${template && template.courseId === c.id ? 'selected' : ''}>${c.name} (${c.code})</option>`).join('')}</select></div>${lessonLangBlockHtml(template)}<div class="form-group"><label>🎬 Lesson Videos <span style="font-weight:400;font-size:11px;color:var(--text-muted);">(played one at a time, in this order)</span></label><input type="url" id="lesson-video" value="${template ? template.videoUrl || '' : ''}" placeholder="e.g., https://youtube.com/watch?v=... or direct .mp4 link" style="width:100%;" oninput="previewLessonVideo()"><div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap;"><span style="font-size:11px;color:var(--text-muted);">Video 1 language:</span><select id="lesson-video-lang" style="padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg-input);color:var(--text);font-size:12px;"><option value="en">English</option><option value="sw">Kiswahili</option></select><span style="font-size:11px;color:var(--text-muted);">Learners get the video in the language they selected.</span></div><div style="font-size:11px;color:var(--text-muted);margin-top:4px;">Embed a YouTube link or a direct video file URL. Students will see the video player in the lesson.</div><div id="lesson-video-preview" style="margin-top:8px;display:${template && template.videoUrl ? 'block' : 'none'};">${template && template.videoUrl ? embedVideo(template.videoUrl) : ''}</div><div style="margin-top:10px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;"><input type="text" id="lesson-video-extra-title" placeholder="Title for Video 2 (optional)" style="flex:1;min-width:170px;"><input type="url" id="lesson-video-extra" placeholder="Add a second video URL (optional)" style="flex:2;min-width:230px;"><button type="button" class="btn btn-outline btn-sm" onclick="addLessonVideoRow(document.getElementById('lesson-video-extra').value, document.getElementById('lesson-video-extra-title').value);document.getElementById('lesson-video-extra').value='';document.getElementById('lesson-video-extra-title').value='';">+ Add video</button></div><div id="lesson-video-rows" style="margin-top:8px;"></div><div style="font-size:11px;color:var(--text-muted);margin-top:6px;">Video 1 is the main URL above. Extra videos play in the order listed, and each opens only after the previous one is watched. To offer a Kiswahili version of a video, add it with the SAME Slot number as its English original and set its language to Kiswahili — learners then see one video in their own language, and watching either version completes that step.</div></div><div class="form-group"><label><input type="checkbox" id="lesson-virtual-enabled"  style="margin-right:6px;" onchange="toggleVirtualSettings('lesson-')"> <b>Enable Virtual Classroom</b></label></div>
 <div id="lesson-virtual-settings" style="display:none;border:1px dashed var(--border);border-radius:8px;padding:12px;margin-bottom:12px;background:var(--bg-input);">
-    <div class="form-row"><div class="form-group"><label>Room Name / URL</label><input type="text" id="lesson-virtual-room" value="${lesson && lesson.virtualRoom ? lesson.virtualRoom : ''}" placeholder="e.g. netcohort or https://meet.jit.si/netcohort" style="width:100%;"></div><div class="form-group"><label>Password</label><input type="text" id="lesson-virtual-password" value="${lesson && lesson.virtualPassword ? lesson.virtualPassword : ''}"></div></div>
-    <div class="form-group"><label>Trainer / Instructor</label><input type="text" id="lesson-virtual-trainer" value="${lesson && lesson.virtualTrainer ? lesson.virtualTrainer : ''}" placeholder="e.g. Pastor David" style="width:100%;"></div>
-    <div class="form-row"><div class="form-group"><label>Scheduled Time</label><input type="datetime-local" id="lesson-virtual-scheduled" value="${lesson && lesson.virtualScheduled ? lesson.virtualScheduled.replace(' ', 'T').slice(0,16) : ''}"></div>    <div class="form-group" style="display:flex;align-items:flex-end;gap:8px;"><input type="checkbox" id="lesson-virtual-recording" ${lesson && lesson.virtualRecording ? 'checked' : ''}> <label style="margin:0;font-size:13px;">Record session</label></div></div>
+    <div class="form-row"><div class="form-group"><label>Room Name / URL</label><input type="text" id="lesson-virtual-room" value="${template && template.virtualRoom ? template.virtualRoom : ''}" placeholder="e.g. netcohort or https://meet.jit.si/netcohort" style="width:100%;"></div><div class="form-group"><label>Password</label><input type="text" id="lesson-virtual-password" value="${template && template.virtualPassword ? template.virtualPassword : ''}"></div></div>
+    <div class="form-group"><label>Trainer / Instructor</label><input type="text" id="lesson-virtual-trainer" value="${template && template.virtualTrainer ? template.virtualTrainer : ''}" placeholder="e.g. Pastor David" style="width:100%;"></div>
+    <div class="form-row"><div class="form-group"><label>Scheduled Time</label><input type="datetime-local" id="lesson-virtual-scheduled" value="${template && template.virtualScheduled ? template.virtualScheduled.replace(' ', 'T').slice(0,16) : ''}"></div>    <div class="form-group" style="display:flex;align-items:flex-end;gap:8px;"><input type="checkbox" id="lesson-virtual-recording" ${template && template.virtualRecording ? 'checked' : ''}> <label style="margin:0;font-size:13px;">Record session</label></div></div>
     <div style="font-size:11px;color:var(--text-muted);margin-top:6px;">Integrates with Jitsi Meet. Students see "Join Live Class" in the course.</div>
 </div>
-<div class="form-group"><label>🚦 Release mode</label><select id="lesson-release" onchange="toggleLessonRelease()" style="width:100%;"><option value="immediate">Immediate — visible at once</option><option value="date">Set date — auto-publish on the date below</option><option value="drip">Sequenced — unlocks per learner (prev complete + course pacing + fees)</option></select><div id="lesson-drip-hint" style="display:none;font-size:11px;color:var(--text-muted);margin-top:4px;"></div></div><div class="form-group" style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="lesson-published" ${isPublished ? 'checked' : ''}><label for="lesson-published" style="margin:0;cursor:pointer;font-size:13px;">Published — master switch (Draft hides under every mode)</label></div><div class="form-group" id="lesson-date-row"><label>⏳ Publish on (for Set-date mode)</label><input type="datetime-local" id="lesson-publishAt" value="${lesson && lesson.publishAt ? String(lesson.publishAt).replace(' ', 'T').slice(0,16) : ''}" style="width:100%;"><div style="font-size:11px;color:var(--text-muted);margin-top:4px;">A future date hides the lesson from students and auto-publishes it when the time arrives.</div></div>`;
-    showModal(isEdit ? 'Edit Lesson' : 'Add Lesson', content, `<button class="btn btn-primary" onclick="saveLesson()">${isEdit ? 'Update' : 'Save'}</button>`);
-    setTimeout(() => { const inp = document.getElementById('lesson-video'); if (inp && inp.value) previewLessonVideo(); const rs = document.getElementById('lesson-release'); if (rs) { rs.value = relMode; toggleLessonRelease(); } const vl = document.getElementById('lesson-video-lang'); if (vl) vl.value = (lesson && lesson.videoLang) ? videoLangOf(lesson.videoLang) : 'en'; setLessonLang('en'); updateLessonDripHint(); }, 100);
+<div class="form-group" style="border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--bg-input);margin-bottom:12px;">
+    <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin:0;">
+        <input type="checkbox" id="lesson-survey-enabled" ${surveyEnabled ? 'checked' : ''} onchange="toggleLessonSurveyFields()" style="margin-top:3px;">
+        <span><b>📝 Temperament Survey lesson</b><br><span style="font-size:11px;color:var(--text-muted);font-weight:400;">Show the 80 Yes/No Temperament Survey inside this lesson in the Student Hub. Learners receive their four temperament percentages and an informative, personalised summary for work, family, business and self-awareness. Submitting the survey is required to complete this lesson.</span></span>
+    </label>
+    <div id="lesson-survey-fields" style="display:${surveyEnabled ? 'block' : 'none'};margin-top:12px;padding-top:12px;border-top:1px dashed var(--border);">
+        <div class="form-row">
+            <div class="form-group"><label>Question display</label><select id="lesson-survey-layout" onchange="toggleLessonSurveyFields()" style="width:100%;"><option value="single" ${surveyLayout === 'single' ? 'selected' : ''}>One question per screen</option><option value="paged" ${surveyLayout === 'paged' ? 'selected' : ''}>Several questions per page</option><option value="all" ${surveyLayout === 'all' ? 'selected' : ''}>All questions on one page</option></select></div>
+            <div class="form-group" id="lesson-survey-pagesize-group" style="display:${surveyLayout === 'paged' ? 'block' : 'none'};"><label>Questions per page</label><input type="number" id="lesson-survey-page-size" min="2" max="20" value="${surveyPageSize}" style="width:100%;"></div>
+        </div>
+        <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">80 questions · Yes / No · all answers required. The lesson notes/description appear above the survey as the introduction learners read before they begin.</div>
+        <div id="lesson-survey-layout-hint" style="font-size:11px;color:var(--text-muted);margin-top:6px;line-height:1.5;"></div>
+    </div>
+</div>
+<div class="form-group"><label>🚦 Release mode</label><select id="lesson-release" onchange="toggleLessonRelease()" style="width:100%;"><option value="immediate">Immediate — visible at once</option><option value="date">Set date — auto-publish on the date below</option><option value="drip">Sequenced — unlocks per learner (prev complete + course pacing + fees)</option></select><div id="lesson-drip-hint" style="display:none;font-size:11px;color:var(--text-muted);margin-top:4px;"></div></div><div class="form-group" style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="lesson-published" ${isPublished ? 'checked' : ''}><label for="lesson-published" style="margin:0;cursor:pointer;font-size:13px;">Published — master switch (Draft hides under every mode)</label></div><div class="form-group" id="lesson-date-row"><label>⏳ Publish on (for Set-date mode)</label><input type="datetime-local" id="lesson-publishAt" value="${template && template.publishAt ? String(template.publishAt).replace(' ', 'T').slice(0,16) : ''}" style="width:100%;"><div style="font-size:11px;color:var(--text-muted);margin-top:4px;">A future date hides the lesson from students and auto-publishes it when the time arrives.</div></div>`;
+    showModal(isEdit ? 'Edit Lesson' : (presetSurvey ? 'Add Temperament Survey Lesson' : 'Add Lesson'), content, `<button class="btn btn-primary" onclick="saveLesson()">${isEdit ? 'Update' : 'Save'}</button>`);
+    setTimeout(() => { const inp = document.getElementById('lesson-video'); if (inp && inp.value) previewLessonVideo(); const rs = document.getElementById('lesson-release'); if (rs) { rs.value = relMode; toggleLessonRelease(); } const vl = document.getElementById('lesson-video-lang'); if (vl) vl.value = (template && template.videoLang) ? videoLangOf(template.videoLang) : 'en'; if (template && template.virtualEnabled) { const ve = document.getElementById('lesson-virtual-enabled'); if (ve) ve.checked = true; toggleVirtualSettings('lesson-'); } setLessonLang('en'); toggleLessonSurveyFields(); updateLessonDripHint(); }, 100);
+}
+function showTemperamentSurveyLessonForm() {
+    return showLessonForm(null, { temperamentPreset: true });
+}
+function toggleLessonSurveyFields() {
+    const cb = document.getElementById('lesson-survey-enabled');
+    const fields = document.getElementById('lesson-survey-fields');
+    const layoutEl = document.getElementById('lesson-survey-layout');
+    const psGroup = document.getElementById('lesson-survey-pagesize-group');
+    const hint = document.getElementById('lesson-survey-layout-hint');
+    const on = !!(cb && cb.checked);
+    if (fields) fields.style.display = on ? 'block' : 'none';
+    const layout = layoutEl ? layoutEl.value : 'single';
+    if (psGroup) psGroup.style.display = layout === 'paged' ? 'block' : 'none';
+    if (hint) {
+        if (!on) hint.textContent = '';
+        else if (layout === 'single') hint.textContent = 'Focused: learners see one question at a time with a progress bar and Previous / Next buttons — ideal for thoughtful answers.';
+        else if (layout === 'paged') hint.textContent = 'Balanced: learners answer a set number of questions per page and can move back and forth before submitting.';
+        else hint.textContent = 'Fast: learners see all 80 questions on one scrollable page and submit when every question is answered.';
+    }
 }
 function toggleLessonRelease() {
     const v = document.getElementById('lesson-release') ? document.getElementById('lesson-release').value : 'immediate';
@@ -19656,6 +19704,22 @@ async function saveLesson() {
     const editId = document.getElementById('lesson-edit-id').value;
     const id = editId || generateId('LES');
     const existing = editId ? await dbGet('lessons', id) : null;
+    const existingSurvey = existing && existing.survey && typeof existing.survey === 'object' ? existing.survey : null;
+    let survey = existingSurvey ? Object.assign({}, existingSurvey) : null;
+    const surveyEnabledEl = document.getElementById('lesson-survey-enabled');
+    if (surveyEnabledEl) {
+        const wanted = !!surveyEnabledEl.checked;
+        const layoutEl = document.getElementById('lesson-survey-layout');
+        const psEl = document.getElementById('lesson-survey-page-size');
+        const layout = ['single', 'paged', 'all'].indexOf((layoutEl || {}).value) >= 0 ? layoutEl.value : 'single';
+        const psNum = parseInt((psEl || {}).value, 10);
+        const pageSize = Number.isFinite(psNum) ? Math.max(2, Math.min(20, psNum)) : 10;
+        if (wanted) {
+            survey = Object.assign({}, survey || {}, { type: 'temperament', enabled: true, layout, pageSize });
+        } else if (survey && (survey.type === 'temperament' || survey.enabled === true)) {
+            survey = Object.assign({}, survey, { enabled: false, layout, pageSize });
+        }
+    }
     const lesson = {
         id, courseId,
         title,
@@ -19681,6 +19745,7 @@ async function saveLesson() {
         createdAt: existing ? existing.createdAt : new Date().toISOString(),
         updatedAt: new Date().toISOString()
     };
+    if (survey) lesson.survey = survey;
     if (lesson.releaseMode === 'drip') lesson.published = true; // drip governs visibility per learner
     else if (lesson.releaseMode === 'date' && lesson.publishAt && new Date(lesson.publishAt).getTime() > Date.now()) lesson.published = true; // future date = scheduled
     await dbPut('lessons', lesson); closeModal(); renderLessons(); invalidatePortalCache(); invalidateProgressCache(); showToast(lesson.releaseMode === 'drip' ? "Sequenced: unlocks per learner (prev complete + course pacing + fees)" : (isLessonScheduled(lesson) ? 'Lesson scheduled ⏳ — auto-publishes ' + fmtPublishAt(lesson.publishAt) : (editId ? 'Lesson updated!' : 'Lesson created!'))); logAudit(editId ? 'updated' : 'created', 'lesson', { id, courseId, title });
@@ -19741,6 +19806,7 @@ async function manageLesson(lessonId) {
             <button class="tab-btn" onclick="switchLessonTab('files','${lessonId}')">📁 Files (${(await dbGetAll('lessonFiles')).filter(f => f.lessonId === lessonId).length})</button>
             <button class="tab-btn" onclick="switchLessonTab('virtual','${lessonId}')">🎥 Virtual Classroom</button>
             <button class="tab-btn" onclick="switchLessonTab('drip','${lessonId}')">🔗 Sequenced</button>
+            ${(lesson.survey && lesson.survey.enabled === true) ? `<button class="tab-btn" onclick="switchLessonTab('survey','${lessonId}')">📝 Temperament Survey</button>` : ''}
         </div>
         <div id="lesson-tab-content" style="margin-top:12px;"></div>
     `;
@@ -19862,6 +19928,47 @@ async function switchLessonTab(tab, lessonId) {
                 html += `<div style="padding:8px 10px;border:1px solid var(--border);border-radius:6px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px;"><div style="font-size:12px;"><b>${nm}</b><br><span style="color:var(--text-muted);">${st}${extra}</span></div><div style="display:flex;gap:4px;flex-shrink:0;">${u ? '' : `<button class="btn btn-success btn-sm" onclick="dripManualUnlock('${e.studentId}','${lessonId}')">Unlock</button>`}${(c && c.completedAt) ? '' : `<button class="btn btn-primary btn-sm" onclick="dripMarkComplete('${e.studentId}','${lessonId}')">✓ Complete</button>`}<button class="btn btn-outline btn-sm" onclick="dripResetProgress('${e.studentId}','${lessonId}')">Reset</button></div></div>`;
             });
             html += '</div>';
+        }
+        container.innerHTML = html;
+    } else if (tab === 'survey') {
+        const survey = (lesson && lesson.survey && lesson.survey.enabled === true) ? lesson.survey : null;
+        let html = '';
+        if (!survey) {
+            html = '<p style="color:var(--text-muted);text-align:center;padding:20px;">This lesson is not using the Temperament Survey.</p>';
+        } else {
+            const layout = ['single', 'paged', 'all'].indexOf(survey.layout) >= 0 ? survey.layout : 'single';
+            const ps = Math.max(2, Math.min(20, parseInt(survey.pageSize, 10) || 10));
+            const layoutLabel = layout === 'single' ? 'One question per screen' : (layout === 'all' ? 'All questions on one page' : 'Several questions per page (' + ps + ' per page)');
+            const allComps = await dbGetAll('lessonCompletions').catch(() => []);
+            const students = await dbGetAll('students').catch(() => []);
+            const done = (allComps || []).filter(c => String(c.lessonId) === String(lessonId) && c.temperamentResult && (c.temperamentCompletedAt || c.completedAt));
+            const names = new Map((students || []).map(s => [String(s.id), s.name || s.id]));
+            html = `<div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;line-height:1.6;">80 Yes / No questions · Server-scored using Table 1 answer key and Table 2 conversion · All 80 answers required · Submitting the survey is a required lesson step.</div>
+                <div style="padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--bg-input);margin-bottom:12px;display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap;">
+                    <div><div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.4px;">Question display</div><b style="font-size:13px;">${esc(layoutLabel)}</b></div>
+                    <button class="btn btn-primary btn-sm" onclick="closeModal();editLesson('${lessonId}')">✎ Change Layout</button>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+                    <div style="padding:8px 12px;border:1px solid var(--border);border-radius:8px;background:var(--bg-input);font-size:12px;"><b>${done.length}</b> learner${done.length === 1 ? '' : 's'} completed</div>
+                    <div style="padding:8px 12px;border:1px solid var(--border);border-radius:8px;background:var(--bg-input);font-size:12px;"><b>80</b> questions · all required</div>
+                </div>
+                <div style="font-weight:700;font-size:12px;margin-bottom:6px;">Learner results (${done.length})</div>`;
+            if (!done.length) {
+                html += '<p style="font-size:12px;color:var(--text-muted);padding:8px 0;">No learner has submitted this survey yet. Results appear here as soon as they finish.</p>';
+            } else {
+                html += '<div style="max-height:300px;overflow-y:auto;">';
+                done.sort((a, b) => String(b.temperamentCompletedAt || b.completedAt || '').localeCompare(String(a.temperamentCompletedAt || a.completedAt || ''))).forEach(c => {
+                    const r = c.temperamentResult || {};
+                    const p = r.primary || (r.ranked && r.ranked[0] && r.ranked[0].name) || '';
+                    const pct = (r.percent && r.percent[p] != null) ? r.percent[p] : '';
+                    const blend = (r.blend && String(r.blend).indexOf('-') >= 0)
+                        ? String(r.blend).split('-').map(x => x.charAt(0).toUpperCase() + x.slice(1)).join(' + ')
+                        : (p ? p.charAt(0).toUpperCase() + p.slice(1) : '');
+                    const dt = new Date(c.temperamentCompletedAt || c.completedAt || '');
+                    html += `<div style="padding:8px 10px;border:1px solid var(--border);border-radius:6px;margin-bottom:6px;display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;"><div style="font-size:12px;"><b>${esc(names.get(String(c.studentId)) || c.studentId)}</b> <span style="color:var(--text-muted);">· ${isNaN(dt.getTime()) ? '' : dt.toLocaleDateString()}</span></div><div style="font-size:12px;font-weight:700;color:var(--accent);">${esc(blend)}${pct !== '' ? ' · ' + esc(String(pct)) + '%' : ''}</div></div>`;
+                });
+                html += '</div>';
+            }
         }
         container.innerHTML = html;
     }

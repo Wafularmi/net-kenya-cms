@@ -14,7 +14,7 @@
     {{LOGO_CSS}}
     <link rel="stylesheet" href="css/components.css?v=128">
     <link rel="stylesheet" href="css/signature-studio.css?v=2">
-    <link rel="preload" href="js/bundle.min.js?v=567-note-table-instructions-20261217" as="script" fetchpriority="high">
+    <link rel="preload" href="js/bundle.min.js?v=568-temperament-survey-20261217" as="script" fetchpriority="high">
     <style id="nf-combo-styles">
         .nf-combo { position: relative; }
         .nf-combo-native { display: none !important; }
@@ -660,6 +660,7 @@
                     <select id="lesson-course" class="filter-select"><option value="">All Courses...</option></select>
                     <select id="lesson-status-filter" class="filter-select"><option value="all">All Status</option><option value="published">Published Only</option><option value="draft">Draft Only</option><option value="scheduled">Scheduled ⏳</option><option value="drip">Sequenced Only 🔗</option></select>
                     <div class="lang-switch" title="Content language / Lugha ya maudhui" style="display:inline-flex;border:1px solid var(--border);border-radius:6px;overflow:hidden;margin-left:8px;"><button type="button" data-lang="en" onclick="setAppLang('en')" style="border:none;background:transparent;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer;color:var(--text-secondary);">EN</button><button type="button" data-lang="sw" onclick="setAppLang('sw')" style="border:none;border-left:1px solid var(--border);background:transparent;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer;color:var(--text-secondary);">SW</button></div>
+                    <button class="btn btn-outline" onclick="showTemperamentSurveyLessonForm()" title="Create a new lesson pre-configured with the 80-question Temperament Survey">📝 Temperament Survey Lesson</button>
                     <button class="btn btn-primary" onclick="showLessonForm()">+ Add Lesson</button>
                 </div></div>
                 <div style="display:flex;align-items:flex-start;gap:8px;padding:10px 14px;margin-bottom:12px;border:1px solid var(--border);border-left:4px solid var(--accent);border-radius:8px;background:var(--bg-input);font-size:12px;line-height:1.5;">
@@ -1836,9 +1837,9 @@
 </div>
 
     <script data-cfasync="false" src="js/signature-studio.min.js?v=1"></script>
-    <script data-cfasync="false" src="js/bundle.min.js?v=567-note-table-instructions-20261217"></script>
+    <script data-cfasync="false" src="js/bundle.min.js?v=568-temperament-survey-20261217"></script>
     <script data-cfasync="false" src="js/admin-pdf.min.js?v=8"></script>
-    <script data-cfasync="false" defer src="js/student-hub.min.js?v=114-note-tables-20261217"></script>
+    <script data-cfasync="false" defer src="js/student-hub.min.js?v=115-temperament-survey-20261217"></script>
     <script data-cfasync="false" defer src="js/discussions.js?v=5"></script>
     <script data-cfasync="false" defer src="js/help.js?v=3"></script>
     <script>

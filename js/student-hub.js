@@ -3350,6 +3350,7 @@ function hubLessonFlowOrder(lesson, data) {
         // slot are one step for the learner).
         hubLessonVideos(lesson).forEach((v, i) => { items.push({ type: 'video', order: 1 + i, title: v.title || ('Video ' + (i + 1)), id: v.id }); });
         quizzes.forEach((q,qi)=>{ items.push({ type: 'quiz', order: 100 + (Number(q.flowOrder)||qi), title: q.title || 'Lesson Quiz', quizId: q.id }); });
+        if (hubSurveyConfig(lesson)) items.push({ type: 'survey', order: 1000, title: 'Temperament Survey' });
         items.sort((a,b)=>(a.order-b.order));
         return items;
     } catch(e){ return []; }
@@ -3364,6 +3365,8 @@ function hubLessonFlowHtml(lesson, comp, data) {
     const vStates = hubVideoStates(lesson, comp);
     const quizDone = !!(comp && (comp.quizPassedAt || comp.quizSkippedAt || (comp.quizBest != null && comp.quizBest >= 50)));
     const mediaDone = hubLessonMediaDone(lesson);
+    const surveyDone = hubSurveyDone(comp);
+    const hasQuizzes = items.some(it => it.type === 'quiz');
     let current = true;   // the first unfinished step is the only open one
     const rows = items.map(it => {
         let done = false, locked = false, label = it.title;
@@ -3375,26 +3378,470 @@ function hubLessonFlowHtml(lesson, comp, data) {
         } else if (it.type === 'quiz') {
             done = quizDone;
             if (!mediaDone) locked = true;
+        } else if (it.type === 'survey') {
+            done = surveyDone;
+            if (!readDone || !mediaDone || (hasQuizzes && !quizDone)) locked = true;
         }
         const isCurrent = !done && !locked && current;
         if (isCurrent) current = false;
-        const icon = done ? '✅' : (isCurrent ? '▶' : '🔒');
+        const icon = done ? '✅' : (isCurrent ? (it.type === 'survey' ? '📝' : '▶') : '🔒');
         const stateTxt = done ? 'Done' : (isCurrent ? 'Open now' : (locked ? 'Locked — finish the step above first' : 'Locked'));
         const color = done ? 'var(--success)' : (isCurrent ? 'var(--accent)' : 'var(--text-muted)');
         const action = (it.type === 'quiz' && isCurrent)
             ? ` <button class="btn btn-primary btn-sm" onclick="event.stopPropagation();hubGoToQuiz('${esc(it.quizId)}')" style="padding:3px 10px;font-size:11px;">Take Quiz</button>`
-            : '';
+            : ((it.type === 'survey' && (isCurrent || done))
+                ? ` <button class="btn btn-primary btn-sm" onclick="event.stopPropagation();hubSurveyStartFromFlow()" style="padding:3px 10px;font-size:11px;">${surveyDone ? 'View Results' : 'Start Survey'}</button>`
+                : '');
         return `<div style="display:flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid ${isCurrent ? 'var(--accent)' : 'var(--border)'};border-radius:8px;background:${isCurrent ? 'var(--bg-input)' : 'transparent'};">
             <span style="font-size:14px;">${icon}</span>
             <span style="font-weight:600;font-size:12px;flex:1;">${esc(label)}</span>
             <span style="font-size:10px;color:${color};font-weight:700;">${stateTxt}</span>${action}
         </div>`;
     }).join('');
-    return `<div style="margin-bottom:14px;">
+    return `<div id="hub-lesson-flow" style="margin-bottom:14px;">
         <div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px;">Lesson flow — work through the steps in order</div>
         <div style="display:flex;flex-direction:column;gap:6px;">${rows}</div>
     </div>`;
 }
+// ---- Temperament Survey (Lesson 7) ---------------------------------------
+// Learner UI for the 80-question Yes/No survey. Questions, scoring and the
+// summary are supplied by the server; this layer only collects answers in the
+// admin-chosen layout (one-per-screen, paged, or all on one page) and renders
+// the returned profile.
+function hubSurveyConfig(lesson) {
+    try {
+        const s = lesson && lesson.survey;
+        if (!s || s.enabled !== true) return null;
+        if (s.type && s.type !== 'temperament') return null;
+        const layout = ['single', 'paged', 'all'].indexOf(s.layout) >= 0 ? s.layout : 'single';
+        const ps = parseInt(s.pageSize, 10);
+        const pageSize = Number.isFinite(ps) ? Math.max(2, Math.min(20, ps)) : 10;
+        return { type: 'temperament', layout: layout, pageSize: pageSize };
+    } catch (e) { return null; }
+}
+function hubSurveyDone(comp) {
+    return !!(comp && comp.temperamentResult && (comp.temperamentCompletedAt || comp.temperamentResult.completedAt));
+}
+function hubSurveyStepLocked(lesson, comp, data, dripMode) {
+    if (!dripMode) return false;
+    try {
+        const readDone = !!(comp && (comp.readDoneAt || comp.completedAt));
+        const mediaDone = (typeof hubLessonMediaDone === 'function') ? hubLessonMediaDone(lesson) : true;
+        const quizzes = ((data && data.quizzes) || []).filter(q => q && String(q.lessonId) === String(lesson.id) && q.published !== false);
+        const quizDone = !!(comp && (comp.quizPassedAt || comp.quizSkippedAt || (comp.quizBest != null && comp.quizBest >= 50)));
+        return !readDone || !mediaDone || (quizzes.length > 0 && !quizDone);
+    } catch (e) { return false; }
+}
+function hubSurveyPct(p) {
+    const n = Number(p) || 0;
+    return Number.isInteger(n) ? String(n) : n.toFixed(1).replace(/\.0$/, '');
+}
+function hubSurveyFmtDate(iso) {
+    try {
+        const d = new Date(iso);
+        if (!isNaN(d.getTime())) return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+    } catch (e) {}
+    return '';
+}
+function _hubSurveyMeId() {
+    try {
+        const u = JSON.parse(sessionStorage.getItem('currentUser') || '{}') || {};
+        return String(u.studentId || u.username || '');
+    } catch (e) { return ''; }
+}
+function _hubSurveyDraftKey(lessonId) {
+    return 'hub-temperament-draft:' + _hubSurveyMeId() + ':' + String(lessonId);
+}
+function _hubSurveyLoadDraft(lessonId) {
+    return safeGetLocal(_hubSurveyDraftKey(lessonId), null);
+}
+function _hubSurveySaveDraft(st) {
+    if (!st) return;
+    try { safeSetLocal(_hubSurveyDraftKey(st.lessonId), { answers: st.answers || {}, savedAt: Date.now() }); } catch (e) {}
+}
+function _hubSurveyClearDraft(lessonId) {
+    try { localStorage.removeItem(_hubSurveyDraftKey(lessonId)); } catch (e) {}
+}
+function hubSurveyDraftCount(st) {
+    try {
+        const a = (st && st.answers) || {};
+        let n = 0;
+        for (const k of Object.keys(a)) if (a[k] === 'YES' || a[k] === 'NO') n++;
+        return n;
+    } catch (e) { return 0; }
+}
+function hubSurveyChoiceButtons(qid, selected, compact) {
+    const yes = selected === 'YES';
+    const no = selected === 'NO';
+    const base = compact
+        ? 'flex:0 0 auto;min-width:66px;padding:8px 12px;border-radius:8px;font-weight:800;font-size:12px;cursor:pointer;'
+        : 'flex:1;min-width:120px;padding:13px 18px;border-radius:10px;font-weight:800;font-size:14px;cursor:pointer;';
+    const yesStyle = base + 'border:2px solid ' + (yes ? 'var(--success)' : 'var(--border)') + ';background:' + (yes ? 'var(--success)' : 'var(--bg-input)') + ';color:' + (yes ? '#fff' : 'var(--text)') + ';';
+    const noStyle = base + 'border:2px solid ' + (no ? '#dc2626' : 'var(--border)') + ';background:' + (no ? '#dc2626' : 'var(--bg-input)') + ';color:' + (no ? '#fff' : 'var(--text)') + ';';
+    return `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button type="button" onclick="hubSurveyAnswer(${Number(qid)}, 'YES')" style="${yesStyle}">✓ YES</button>
+        <button type="button" onclick="hubSurveyAnswer(${Number(qid)}, 'NO')" style="${noStyle}">✗ NO</button>
+    </div>`;
+}
+function hubSurveyIntroHtml(st) {
+    const cfg = st.cfg || {};
+    const layoutText = cfg.layout === 'single'
+        ? 'One question per screen'
+        : (cfg.layout === 'all' ? 'All 80 questions on one page' : 'Several questions per page (' + cfg.pageSize + ' per page)');
+    const draftN = hubSurveyDraftCount(st);
+    const instructions = (st.config && st.config.instructions) || 'Answer each question honestly with Yes or No based on how you usually are (not how you wish to be). There are 80 questions. When you finish, your temperament profile will be calculated automatically.';
+    const tile = (icon, title, sub) => `<div style="padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);"><div style="font-size:16px;">${icon}</div><div style="font-weight:700;font-size:12px;margin-top:2px;">${esc(title)}</div><div style="font-size:10px;color:var(--text-muted);margin-top:1px;">${esc(sub)}</div></div>`;
+    return `<div style="border:1px solid var(--border);border-radius:12px;padding:18px;background:var(--bg-input);">
+        <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:var(--accent);text-transform:uppercase;">Lesson 7 · Temperament Survey</div>
+        <h3 style="margin:6px 0 6px;font-size:22px;color:var(--text);">Discover your temperament blend</h3>
+        <p style="margin:0 0 14px;font-size:13px;line-height:1.7;color:var(--text-muted);">${esc(instructions)}</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:14px;">
+            ${tile('📝', '80 questions', 'All answers required')}
+            ${tile('✓✗', 'Yes or No', 'No right or wrong answers')}
+            ${tile('⏱', '10–15 minutes', 'Take your time')}
+            ${tile('✨', 'Instant profile', 'Percentages + guidance')}
+        </div>
+        <div style="font-size:12px;color:var(--text-muted);margin-bottom:14px;line-height:1.6;">Display: <b>${esc(layoutText)}</b> · Answer as you usually are most of the time, not as you wish you were.</div>
+        ${draftN > 0 ? `<div style="padding:11px 12px;border:1px solid var(--accent);border-radius:8px;background:var(--bg);margin-bottom:12px;font-size:12px;">You have a saved draft — <b>${draftN} of ${st.questions.length || 80}</b> answered.<div style="display:flex;gap:8px;margin-top:9px;flex-wrap:wrap;"><button class="btn btn-primary" onclick="hubSurveyStart()">Resume Survey</button><button class="btn btn-outline" onclick="hubSurveyRestartDraft()">Start Over</button></div></div>` : `<button class="btn btn-primary" onclick="hubSurveyStart()" style="font-size:14px;padding:10px 22px;">Start Survey →</button>`}
+        <div style="font-size:11px;color:var(--text-muted);margin-top:12px;line-height:1.5;">Your result is saved privately with your lesson progress and you can view it again here later.</div>
+    </div>`;
+}
+function hubSurveyLockedHtml() {
+    return `<div style="border:1px dashed var(--border);border-radius:12px;padding:18px;background:var(--bg-input);">
+        <div style="font-size:28px;">🔒</div>
+        <div style="font-weight:700;margin:6px 0;font-size:14px;">Temperament Survey locked</div>
+        <div style="font-size:12px;color:var(--text-muted);line-height:1.6;">Complete the earlier lesson steps first — the notes, lesson videos and quiz. The survey opens automatically once those steps are done.</div>
+    </div>`;
+}
+function hubSurveyTakeHtml(st) {
+    const total = st.questions.length || 80;
+    const answered = hubSurveyDraftCount(st);
+    const pct = total ? Math.round(answered / total * 100) : 0;
+    const cfg = st.cfg || {};
+    if (st.submitting) {
+        return `<div style="border:1px solid var(--border);border-radius:12px;padding:18px;background:var(--bg-input);">
+            <div style="padding:32px 14px;text-align:center;">
+                <div style="font-size:30px;">⏳</div>
+                <div style="font-weight:700;margin-top:8px;">Scoring your answers…</div>
+                <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">Preparing your temperament percentages and personal summary.</div>
+            </div>
+        </div>`;
+    }
+    let bodyHtml = '', locationLabel = '';
+    if (cfg.layout === 'all') {
+        locationLabel = 'All questions on one page';
+        const rows = st.questions.map(q => {
+            const sel = st.answers[String(q.id)] || '';
+            return `<div id="hub-survey-q-${esc(q.id)}" style="display:flex;gap:10px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--border);">
+                <div style="flex:1;min-width:240px;font-size:13px;line-height:1.6;color:var(--text);"><b style="color:var(--accent);">${esc(q.number)}.</b> ${esc(q.text)}</div>
+                <div style="flex:0 0 auto;">${hubSurveyChoiceButtons(q.id, sel, true)}</div>
+            </div>`;
+        }).join('');
+        bodyHtml = `<div style="max-height:560px;overflow-y:auto;padding:0 4px 0 0;">${rows}</div>
+            <div style="display:flex;justify-content:flex-end;margin-top:12px;"><button class="btn btn-success" onclick="hubSurveySubmit()">Submit Survey</button></div>`;
+    } else if (cfg.layout === 'paged') {
+        const pageSize = Math.max(2, Math.min(20, parseInt(cfg.pageSize, 10) || 10));
+        const totalPages = Math.max(1, Math.ceil(total / pageSize));
+        st.page = Math.max(0, Math.min(totalPages - 1, st.page || 0));
+        const start = st.page * pageSize;
+        const items = st.questions.slice(start, start + pageSize);
+        const end = start + items.length;
+        locationLabel = `Page ${st.page + 1} of ${totalPages} · Questions ${start + 1}–${end} of ${total}`;
+        const rows = items.map(q => {
+            const sel = st.answers[String(q.id)] || '';
+            return `<div id="hub-survey-q-${esc(q.id)}" style="padding:11px 0;border-bottom:1px solid var(--border);">
+                <div style="display:flex;gap:10px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;">
+                    <div style="flex:1;min-width:230px;font-size:13.5px;line-height:1.6;color:var(--text);"><b style="color:var(--accent);">${esc(q.number)}.</b> ${esc(q.text)}</div>
+                    <div style="flex:0 0 auto;">${hubSurveyChoiceButtons(q.id, sel, true)}</div>
+                </div>
+            </div>`;
+        }).join('');
+        bodyHtml = `<div>${rows}</div>
+            <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px;">
+                <button class="btn btn-outline" onclick="hubSurveyPagedNav(-1)" ${st.page <= 0 ? 'disabled' : ''}>← Previous Page</button>
+                ${st.page < totalPages - 1
+                    ? `<button class="btn btn-primary" onclick="hubSurveyPagedNav(1)">Next Page →</button>`
+                    : `<button class="btn btn-success" onclick="hubSurveySubmit()">Finish & Submit Survey</button>`}
+            </div>`;
+    } else {
+        locationLabel = `Question ${st.index + 1} of ${total}`;
+        const q = st.questions[st.index] || { id: '', number: st.index + 1, text: '' };
+        const sel = st.answers[String(q.id)] || '';
+        bodyHtml = `<div id="hub-survey-q-${esc(q.id)}" style="border:1px solid var(--border);border-radius:12px;padding:18px;background:var(--bg);margin-bottom:12px;">
+                <div style="font-size:11px;font-weight:800;color:var(--accent);text-transform:uppercase;letter-spacing:.6px;">Question ${esc(q.number)} of ${total}</div>
+                <div style="font-size:17px;line-height:1.65;margin:10px 0 18px;color:var(--text);">${esc(q.text)}</div>
+                ${hubSurveyChoiceButtons(q.id, sel, false)}
+                <div style="font-size:11px;color:var(--text-muted);margin-top:12px;">Your answer is saved automatically as you go.</div>
+            </div>
+            <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;">
+                <button class="btn btn-outline" onclick="hubSurveySingleNav(-1)" ${st.index <= 0 ? 'disabled' : ''}>← Previous</button>
+                <span style="font-size:11px;color:var(--text-muted);">${answered} of ${total} answered</span>
+                ${st.index < total - 1
+                    ? `<button class="btn btn-primary" onclick="hubSurveySingleNav(1)">Next →</button>`
+                    : `<button class="btn btn-success" onclick="hubSurveySubmit()">Finish & Submit Survey</button>`}
+            </div>`;
+    }
+    return `<div style="border:1px solid var(--border);border-radius:12px;padding:16px;background:var(--bg-input);">
+        <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+            <div><div style="font-size:10px;font-weight:800;letter-spacing:1px;color:var(--accent);text-transform:uppercase;">Temperament Survey</div><div style="font-size:12px;color:var(--text-muted);margin-top:2px;">${esc(locationLabel)}</div></div>
+            <div style="font-size:12px;font-weight:700;color:var(--text);">${answered} / ${total} answered${answered === total ? ' ✓' : ''}</div>
+        </div>
+        <div style="height:8px;background:var(--bg);border-radius:4px;overflow:hidden;margin-bottom:14px;"><div style="height:100%;width:${pct}%;background:linear-gradient(90deg,var(--accent),var(--success));transition:width .25s;"></div></div>
+        ${bodyHtml}
+    </div>`;
+}
+function hubSurveyResultHtml(st) {
+    const r = st.result || {};
+    const I = r.interpretation || {};
+    const colors = { choleric: '#dc2626', sanguine: '#d97706', melancholic: '#6d28d9', phlegmatic: '#0f766e' };
+    const cards = (Array.isArray(I.cards) && I.cards.length)
+        ? I.cards
+        : (Array.isArray(r.ranked) ? r.ranked.map(x => ({ key: x.name, name: x.name, raw: x.raw, percent: x.percent, title: '' })) : []);
+    const cardsHtml = cards.map((c, idx) => {
+        const key = String(c.key || '').toLowerCase();
+        const color = colors[key] || 'var(--accent)';
+        const p = Number(c.percent) || 0;
+        const tag = idx === 0 ? (r.balanced ? 'BALANCED LEAD' : 'PRIMARY') : ((r.isBlended && idx === 1) ? 'SECONDARY' : '');
+        return `<div style="border:1px solid ${idx === 0 ? color : 'var(--border)'};border-radius:10px;padding:11px 12px;background:var(--bg);">
+            <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
+                <div><div style="font-weight:800;font-size:13px;color:var(--text);">${esc(c.name || key)}${tag ? ` <span style="font-size:8px;font-weight:800;letter-spacing:.4px;color:${color};border:1px solid ${color};border-radius:4px;padding:1px 4px;vertical-align:middle;">${tag}</span>` : ''}</div>${c.title ? `<div style="font-size:10px;color:var(--text-muted);margin-top:1px;">${esc(c.title)}</div>` : ''}</div>
+                <div style="font-size:20px;font-weight:800;color:${color};">${esc(hubSurveyPct(p))}%</div>
+            </div>
+            <div style="height:7px;background:var(--bg-input);border-radius:4px;overflow:hidden;margin:8px 0 5px;"><div style="height:100%;width:${Math.max(0, Math.min(100, p))}%;background:${color};border-radius:4px;"></div></div>
+            <div style="font-size:10.5px;color:var(--text-muted);">Raw score: <b>${esc(c.raw != null ? c.raw : '')}</b> · Table 2 score: <b>${esc(hubSurveyPct(p))}%</b></div>
+        </div>`;
+    }).join('');
+    const list = (arr) => (Array.isArray(arr) ? arr : []).map(x => `<li style="margin:4px 0;">${esc(x)}</li>`).join('');
+    const section = (icon, title, text) => text ? `<div style="border:1px solid var(--border);border-radius:9px;padding:12px;background:var(--bg);">
+        <div style="font-weight:800;font-size:12px;color:var(--accent);text-transform:uppercase;letter-spacing:.4px;">${icon} ${esc(title)}</div>
+        <div style="font-size:13px;line-height:1.75;color:var(--text);margin-top:6px;">${esc(text)}</div>
+    </div>` : '';
+    const completed = hubSurveyFmtDate(st.completedAt || r.completedAt);
+    return `<div style="border:1px solid var(--border);border-radius:12px;padding:18px;background:var(--bg-input);">
+        <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;">
+            <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:var(--accent);text-transform:uppercase;">Your Temperament Profile</div>
+            ${completed ? `<div style="font-size:10px;color:var(--text-muted);">Completed ${esc(completed)}</div>` : ''}
+        </div>
+        <h3 style="margin:6px 0 3px;font-size:23px;color:var(--text);line-height:1.25;">${esc(I.profileName || 'Your Temperament Blend')}</h3>
+        <div style="font-size:12.5px;color:var(--accent);font-weight:700;">${esc(I.subtitle || '')}</div>
+        <p style="font-size:13.5px;line-height:1.75;color:var(--text);margin:10px 0 14px;">${esc(I.summary || '')}</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin-bottom:8px;">${cardsHtml}</div>
+        <div style="font-size:10.5px;color:var(--text-muted);line-height:1.5;margin-bottom:14px;">${esc(I.percentNote || '')}</div>
+        ${Array.isArray(I.strengths) && I.strengths.length ? `<div style="border:1px solid var(--border);border-radius:9px;padding:12px;background:var(--bg);margin-bottom:10px;"><div style="font-weight:800;font-size:12px;color:var(--accent);text-transform:uppercase;letter-spacing:.4px;">⭐ Your Strengths</div><ul style="margin:7px 0 0;padding-left:20px;font-size:13px;line-height:1.65;color:var(--text);">${list(I.strengths)}</ul></div>` : ''}
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-bottom:10px;">
+            ${section('💼', 'At Work', I.work)}
+            ${section('🏠', 'In Family & Relationships', I.family)}
+            ${section('🚀', 'In Business', I.business)}
+            ${section('🪞', 'Self-Awareness', I.selfAwareness)}
+        </div>
+        ${section('🌱', 'Your Growth Edge', I.growth)}
+        ${I.encouragement ? `<div style="margin:10px 0;padding:13px 14px;border-left:4px solid var(--accent);border-radius:8px;background:var(--bg);font-size:13.5px;line-height:1.7;font-style:italic;color:var(--text);"><b style="font-style:normal;">🌟 Encouragement:</b> ${esc(I.encouragement)}</div>` : ''}
+        ${Array.isArray(I.reflectionPrompts) && I.reflectionPrompts.length ? `<div style="border:1px solid var(--border);border-radius:9px;padding:12px;background:var(--bg);margin-bottom:10px;"><div style="font-weight:800;font-size:12px;color:var(--accent);text-transform:uppercase;letter-spacing:.4px;">💭 Questions for Reflection</div><ul style="margin:7px 0 0;padding-left:20px;font-size:13px;line-height:1.65;color:var(--text);">${list(I.reflectionPrompts)}</ul></div>` : ''}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;">
+            <button class="btn btn-outline" onclick="hubSurveyRetake()">↻ Retake Survey</button>
+        </div>
+        <div style="font-size:10.5px;color:var(--text-muted);margin-top:12px;line-height:1.5;">This survey is a self-reflection tool, not a clinical or psychological diagnosis. Your official percentages come from the survey's Table 2 conversion and are not expected to add up to 100%.</div>
+    </div>`;
+}
+function hubSurveyRender() {
+    const st = window._hubSurvey;
+    const panel = document.getElementById('hub-survey-panel');
+    if (!st || !panel) return;
+    if (st.mode === 'result' && st.result) { panel.innerHTML = hubSurveyResultHtml(st); return; }
+    if (st.mode !== 'take' && hubSurveyStepLocked(st.lesson, st.comp, st.data, st.dripMode) && !st.result) { panel.innerHTML = hubSurveyLockedHtml(); return; }
+    if (st.mode === 'take') { panel.innerHTML = hubSurveyTakeHtml(st); return; }
+    panel.innerHTML = hubSurveyIntroHtml(st);
+}
+async function hubSurveyMount(lessonId, courseId, lesson, comp, dripMode, data) {
+    const panel = document.getElementById('hub-survey-panel');
+    if (!panel) return;
+    const cfg = hubSurveyConfig(lesson);
+    if (!cfg) { panel.innerHTML = ''; return; }
+    panel.setAttribute('data-lesson-id', String(lessonId));
+    let st = window._hubSurvey;
+    if (st && String(st.lessonId) === String(lessonId) && Array.isArray(st.questions) && st.questions.length) {
+        st.courseId = courseId; st.cfg = cfg; st.lesson = lesson; st.comp = comp; st.dripMode = !!dripMode; st.data = data;
+        if (st.mode === 'take') { hubSurveyRender(); return; }
+    }
+    panel.innerHTML = '<div style="padding:18px;border:1px solid var(--border);border-radius:10px;background:var(--bg-input);text-align:center;color:var(--text-muted);font-size:13px;">Loading Temperament Survey…</div>';
+    try {
+        const headers = (typeof getAuthHeaders === 'function') ? getAuthHeaders() : {};
+        const res = await fetch('/api/temperament-survey?lessonId=' + encodeURIComponent(lessonId), { headers: headers });
+        const pay = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(pay.error || 'Unable to load the survey');
+        const existing = pay.result || null;
+        const draft = existing ? null : _hubSurveyLoadDraft(lessonId);
+        st = {
+            lessonId: String(lessonId), courseId: courseId, lesson: lesson, cfg: cfg,
+            config: pay.config || cfg, questions: pay.questions || [],
+            answers: (draft && draft.answers && typeof draft.answers === 'object') ? Object.assign({}, draft.answers) : {},
+            index: 0, page: 0, mode: existing ? 'result' : 'intro', result: existing,
+            completedAt: pay.completedAt || (existing && existing.completedAt) || null,
+            dripMode: !!dripMode, comp: comp, data: data, submitting: false, _advTimer: null
+        };
+        if (draft && draft.answers) {
+            if (cfg.layout === 'single') {
+                const idx = st.questions.findIndex(q => !(st.answers[String(q.id)] === 'YES' || st.answers[String(q.id)] === 'NO'));
+                st.index = idx >= 0 ? idx : 0;
+            } else if (cfg.layout === 'paged') {
+                const first = st.questions.findIndex(q => !(st.answers[String(q.id)] === 'YES' || st.answers[String(q.id)] === 'NO'));
+                st.page = first >= 0 ? Math.floor(first / cfg.pageSize) : 0;
+            }
+        }
+        window._hubSurvey = st;
+        hubSurveyRender();
+    } catch (e) {
+        panel.innerHTML = `<div style="padding:18px;border:1px solid var(--border);border-radius:10px;background:var(--bg-input);font-size:13px;color:var(--text-muted);">⚠ ${esc((e && e.message) ? e.message : 'Unable to load the survey')} <button class="btn btn-outline btn-sm" style="margin-left:8px;" onclick="closeModal();viewHubLessonNote('${esc(lessonId)}','${esc(courseId)}')">Retry</button></div>`;
+    }
+}
+function hubSurveyStart() {
+    const st = window._hubSurvey;
+    if (!st) return;
+    if (st.mode !== 'result' && hubSurveyStepLocked(st.lesson, st.comp, st.data, st.dripMode)) { hubSurveyRender(); return; }
+    st.mode = 'take'; st.submitting = false; hubSurveyRender();
+    const p = document.getElementById('hub-survey-panel');
+    if (p && p.scrollIntoView) { try { p.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {} }
+}
+function hubSurveyStartFromFlow() {
+    const st = window._hubSurvey;
+    if (st && st.mode === 'intro') { hubSurveyStart(); return; }
+    const p = document.getElementById('hub-survey-panel');
+    if (p && p.scrollIntoView) { try { p.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {} }
+}
+function hubSurveyRestartDraft() {
+    const st = window._hubSurvey;
+    if (!st) return;
+    st.answers = {}; st.index = 0; st.page = 0; st.mode = 'take'; st.submitting = false;
+    _hubSurveyClearDraft(st.lessonId);
+    hubSurveySaveDraft();
+    hubSurveyRender();
+}
+function hubSurveySaveDraft() {
+    const st = window._hubSurvey;
+    if (st && st.mode === 'take') _hubSurveySaveDraft(st);
+}
+function hubSurveyAnswer(qid, val) {
+    const st = window._hubSurvey;
+    if (!st || st.submitting || st.mode !== 'take') return;
+    const id = String(qid);
+    st.answers[id] = (val === 'YES') ? 'YES' : 'NO';
+    _hubSurveySaveDraft(st);
+    const layout = st.cfg && st.cfg.layout ? st.cfg.layout : 'single';
+    const panel = document.getElementById('hub-survey-panel');
+    const body = panel && panel.closest ? panel.closest('.modal-body') : null;
+    const scrollTop = body ? body.scrollTop : 0;
+    if (layout === 'single') {
+        const idx = st.questions.findIndex(q => String(q.id) === id);
+        if (idx >= 0) st.index = idx;
+        try { clearTimeout(st._advTimer); } catch (e) {}
+        if (st.index < st.questions.length - 1) {
+            st._advTimer = setTimeout(() => {
+                const cur = window._hubSurvey;
+                if (!cur || cur !== st || cur.mode !== 'take' || cur.cfg.layout !== 'single') return;
+                if (String(cur.questions[cur.index] && cur.questions[cur.index].id) !== id) return;
+                cur.index = Math.min(cur.questions.length - 1, cur.index + 1);
+                hubSurveyRender();
+            }, 180);
+            hubSurveyRender();
+        } else {
+            hubSurveyRender();
+        }
+    } else {
+        hubSurveyRender();
+        if (body) body.scrollTop = scrollTop;
+    }
+}
+function hubSurveySingleNav(delta) {
+    const st = window._hubSurvey;
+    if (!st || st.submitting) return;
+    try { clearTimeout(st._advTimer); } catch (e) {}
+    const total = st.questions.length || 0;
+    st.index = Math.max(0, Math.min(Math.max(0, total - 1), (st.index || 0) + Number(delta || 0)));
+    hubSurveyRender();
+}
+function hubSurveyPagedNav(delta) {
+    const st = window._hubSurvey;
+    if (!st || st.submitting) return;
+    const pageSize = Math.max(2, Math.min(20, parseInt(st.cfg && st.cfg.pageSize, 10) || 10));
+    const totalPages = Math.max(1, Math.ceil((st.questions.length || 0) / pageSize));
+    st.page = Math.max(0, Math.min(totalPages - 1, (st.page || 0) + Number(delta || 0)));
+    hubSurveyRender();
+    const p = document.getElementById('hub-survey-panel');
+    if (p && p.scrollIntoView) { try { p.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {} }
+}
+async function hubSurveySubmit() {
+    const st = window._hubSurvey;
+    if (!st || st.submitting || st.mode !== 'take') return;
+    const missing = st.questions.filter(q => !(st.answers[String(q.id)] === 'YES' || st.answers[String(q.id)] === 'NO')).map(q => q.id);
+    if (missing.length) {
+        const firstId = missing[0];
+        const firstQ = st.questions.find(q => String(q.id) === String(firstId));
+        const idx = st.questions.findIndex(q => String(q.id) === String(firstId));
+        if (st.cfg.layout === 'single') { st.index = idx >= 0 ? idx : 0; hubSurveyRender(); }
+        else if (st.cfg.layout === 'paged') {
+            const pageSize = Math.max(2, Math.min(20, parseInt(st.cfg.pageSize, 10) || 10));
+            st.page = Math.floor((idx >= 0 ? idx : 0) / pageSize); hubSurveyRender();
+        }
+        showToast('Please answer all 80 questions — ' + missing.length + ' still remaining. Next unanswered: Question ' + ((firstQ && firstQ.number) || firstId) + '.', { type: 'warning', duration: 5000 });
+        setTimeout(() => {
+            try {
+                const el = document.getElementById('hub-survey-q-' + firstId);
+                if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            } catch (e) {}
+        }, 60);
+        return;
+    }
+    st.submitting = true; hubSurveyRender();
+    try {
+        const headers = (typeof getAuthHeaders === 'function') ? Object.assign({}, getAuthHeaders(), { 'Content-Type': 'application/json' }) : { 'Content-Type': 'application/json' };
+        const res = await fetch('/api/temperament-survey', { method: 'POST', headers: headers, body: JSON.stringify({ lessonId: st.lessonId, answers: st.answers }) });
+        const pay = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(pay.error || 'Unable to submit the survey');
+        st.submitting = false;
+        st.result = pay.result || null;
+        st.completedAt = (pay.result && pay.result.completedAt) || new Date().toISOString();
+        st.mode = 'result';
+        _hubSurveyClearDraft(st.lessonId);
+        if (pay.completion) {
+            st.comp = pay.completion;
+            if (st.data) {
+                st.data.lessonCompletions = st.data.lessonCompletions || [];
+                const i = st.data.lessonCompletions.findIndex(r => r && String(r.studentId) === String(pay.completion.studentId) && String(r.lessonId) === String(st.lessonId));
+                if (i >= 0) st.data.lessonCompletions[i] = pay.completion; else st.data.lessonCompletions.push(pay.completion);
+            }
+        }
+        try { if (typeof dripApplyMaps === 'function') dripApplyMaps(pay); } catch (e) {}
+        try {
+            const flowEl = document.getElementById('hub-lesson-flow');
+            if (flowEl && st.comp) flowEl.outerHTML = hubLessonFlowHtml(st.lesson, st.comp, st.data || {});
+        } catch (e) {}
+        hubSurveyRender();
+        showToast(pay.justCompleted ? '✓ Survey complete — your temperament profile is ready!' : '✓ Survey submitted — your temperament profile is ready!', { type: 'success', duration: 5000 });
+        try {
+            const p = document.getElementById('hub-survey-panel');
+            if (p && p.scrollIntoView) p.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } catch (e) {}
+    } catch (e) {
+        st.submitting = false; hubSurveyRender();
+        showToast((e && e.message) ? e.message : 'Unable to submit the survey', { type: 'danger', duration: 5000 });
+    }
+}
+async function hubSurveyRetake() {
+    const st = window._hubSurvey;
+    if (!st) return;
+    const msg = 'Retake the Temperament Survey? Your current result will be replaced when you submit your new answers.';
+    let ok = true;
+    try {
+        if (typeof showConfirm === 'function') ok = await showConfirm('Retake Survey', msg);
+        else if (typeof window.confirm === 'function') ok = window.confirm(msg);
+    } catch (e) { ok = false; }
+    if (!ok) return;
+    try { clearTimeout(st._advTimer); } catch (e) {}
+    st.result = null; st.completedAt = null; st.mode = 'intro'; st.answers = {}; st.index = 0; st.page = 0; st.submitting = false;
+    _hubSurveyClearDraft(st.lessonId);
+    hubSurveyRender();
+}
+
 function clearMediaPreview() {
     try { document.getElementById('media-file').value = ''; } catch {}
     const p = document.getElementById('media-preview'); if (p) { p.style.display = 'none'; p.innerHTML = ''; }
@@ -3642,6 +4089,8 @@ function renderHubNotes(me, myCourses, myLessons, myNotes, data) {
         // "Read notes first" again. The device marker alone used to leave
         // watched video lessons looking locked.
         const _cc = (typeof _dripC !== 'undefined' && _dripC) ? _dripC[l.id] : null;
+        const hasSurvey = !!hubSurveyConfig(l);
+        const surveyDoneCard = hubSurveyDone(_cc);
         const serverRead = !!(_cc && (_cc.readDoneAt || _cc.completedAt));
         const serverWatched = !!(_cc && (
             _cc.videoDoneAt
@@ -3679,13 +4128,13 @@ function renderHubNotes(me, myCourses, myLessons, myNotes, data) {
                         return `
                             <div class="hub-note-card" data-search="${esc(searchBlob)}" onclick="viewHubLessonNote('${l.id}','${esc(course.id)}')" style="border:1px solid ${isDone ? 'var(--success)' : (isCurrent ? 'var(--accent)' : 'var(--border)')};${isCurrent ? 'border-left:4px solid var(--accent);' : ''}border-radius:10px;padding:14px;cursor:pointer;transition:all 0.2s;background:var(--bg-card);" onmouseover="this.style.borderColor='var(--accent)';this.style.transform='translateY(-2px)';this.style.boxShadow='0 4px 12px rgba(0,0,0,0.08)';" onmouseout="this.style.borderColor='${isDone ? 'var(--success)' : (isCurrent ? 'var(--accent)' : 'var(--border)')}';this.style.transform='';this.style.boxShadow='';">
                                 <div style="display:flex;justify-content:space-between;align-items:start;gap:8px;margin-bottom:6px;">
-                                    <div style="font-weight:600;font-size:14px;line-height:1.3;">${isDone ? '✅' : isCurrent ? '▶' : hasVideo ? '🎬' : '📖'} ${esc(lTitle)}</div>
-                                    <div style="display:flex;gap:4px;align-items:center;flex-shrink:0;">${badge}${hasVideo ? '<span style="background:var(--accent);color:#fff;font-size:9px;font-weight:700;padding:2px 7px;border-radius:4px;white-space:nowrap;">VIDEO</span>' : ''}</div>
+                                    <div style="font-weight:600;font-size:14px;line-height:1.3;">${isDone ? '✅' : isCurrent ? '▶' : hasSurvey ? '📝' : hasVideo ? '🎬' : '📖'} ${esc(lTitle)}</div>
+                                    <div style="display:flex;gap:4px;align-items:center;flex-shrink:0;">${badge}${hasSurvey ? `<span style="background:#f3e8ff;color:#6b21a8;font-size:9px;font-weight:700;padding:2px 7px;border-radius:4px;white-space:nowrap;">${surveyDoneCard ? 'SURVEY ✓' : 'SURVEY'}</span>` : ''}${hasVideo ? '<span style="background:var(--accent);color:#fff;font-size:9px;font-weight:700;padding:2px 7px;border-radius:4px;white-space:nowrap;">VIDEO</span>' : ''}</div>
                                 </div>
                                 ${lDesc ? `<div style="color:var(--text-muted);font-size:12px;line-height:1.4;margin-bottom:8px;">${esc(lDesc.substring(0, 90))}${lDesc.length > 90 ? '...' : ''}</div>` : ''}
                                 <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--text-muted);">
-                                    <span>${hasVideo ? '🎬 Video lesson' : '⏱ ' + readTime + ' min read'}</span>
-                                    ${hasVideo ? (serverWatched ? '<button class="btn btn-outline btn-sm" onclick="event.stopPropagation();viewStudentLesson(\'' + l.id + '\')" style="padding:4px 12px;font-size:11px;font-weight:600;background:var(--bg-input);color:var(--text);border:1px solid var(--border);">▶ Rewatch</button> <span style="color:var(--success);font-size:10px;font-weight:700;">✓ Watched</span>' : (videoLocked ? '<span style="color:var(--text-muted);font-size:10px;">🔒 Read notes first</span>' : '<button class="btn btn-primary btn-sm" onclick="event.stopPropagation();viewStudentLesson(\'' + l.id + '\')" style="padding:4px 12px;font-size:11px;font-weight:600;">▶ Watch Now</button>')) : (lessonNote ? '<span style="color:var(--success);">📄 Notes</span>' : '<span>No notes yet</span>')}
+                                    <span>${hasSurvey ? (hasVideo ? '🎬 Video · 📝 Survey' : '📝 Temperament Survey') : (hasVideo ? '🎬 Video lesson' : '⏱ ' + readTime + ' min read')}</span>
+                                    ${hasVideo ? (serverWatched ? '<button class="btn btn-outline btn-sm" onclick="event.stopPropagation();viewStudentLesson(\'' + l.id + '\')" style="padding:4px 12px;font-size:11px;font-weight:600;background:var(--bg-input);color:var(--text);border:1px solid var(--border);">▶ Rewatch</button> <span style="color:var(--success);font-size:10px;font-weight:700;">✓ Watched</span>' : (videoLocked ? '<span style="color:var(--text-muted);font-size:10px;">🔒 Read notes first</span>' : '<button class="btn btn-primary btn-sm" onclick="event.stopPropagation();viewStudentLesson(\'' + l.id + '\')" style="padding:4px 12px;font-size:11px;font-weight:600;">▶ Watch Now</button>')) : (hasSurvey ? `<span style="color:${surveyDoneCard ? 'var(--success)' : 'var(--accent)'};font-weight:700;">${surveyDoneCard ? '✓ Results saved' : 'Take survey →'}</span>` : (lessonNote ? '<span style="color:var(--success);">📄 Notes</span>' : '<span>No notes yet</span>'))}
                                 </div>
                             </div>
                         `;
@@ -3896,7 +4345,9 @@ async function viewHubLessonNote(lessonId, courseId) {
         if (!hubLessonVideos(lesson).length && _videoSrcHub) videoHtml = `<div style="max-width:720px;margin:0 auto 20px;" id="drip-video-slot">${embedVideo(_videoSrcHub, { track: _isStudentHub })}</div>`;
         if (_videoSrcHub && hubLessonVideos(lesson).length && dripMode && !dripReadDone && dripStateKnown) videoHtml = `<div id="drip-video-slot" style="max-width:720px;margin:0 auto 20px;padding:28px 20px;text-align:center;border:1px dashed var(--border);border-radius:10px;background:var(--bg-input);"><div style="font-size:34px;">🔒</div><div style="font-weight:700;margin:6px 0;">Video unlocks after reading</div><div style="font-size:12px;color:var(--text-muted);">Lesson first, then video — keep these notes open for the required reading time.</div></div>`;
         const quizAlertHtml = _isStudentHub && dripMode ? hubLessonQuizAlertHtml(lesson, _comp, data) : '';
-        // In-course drip: show the lesson's own steps (notes -> videos -> quiz)
+        const surveyCfg = hubSurveyConfig(lesson);
+        const surveyPanelHtml = surveyCfg ? '<div id="hub-survey-panel" style="margin-top:20px;"></div>' : '';
+        // In-course drip: show the lesson's own steps (notes -> videos -> quiz -> survey)
         // so the learner works them in order instead of picking freely.
         const flowHtml = (_isStudentHub && dripMode) ? hubLessonFlowHtml(lesson, _comp, data) : '';
         const html = `
@@ -3906,6 +4357,7 @@ async function viewHubLessonNote(lessonId, courseId) {
                 <h2 style="color:var(--accent);margin:0 0 4px 0;font-size:24px;line-height:1.3;">${esc(locTitle(lesson).text)}</h2>
                 <div style="display:flex;gap:12px;font-size:12px;color:var(--text-muted);margin-bottom:20px;flex-wrap:wrap;align-items:center;">
                     ${_videoSrcHub ? '<span style="background:var(--accent);color:#fff;padding:2px 8px;border-radius:4px;font-weight:700;font-size:10px;">🎬 VIDEO</span>' : ''}
+                    ${surveyCfg ? '<span style="background:#f3e8ff;color:#6b21a8;padding:2px 8px;border-radius:4px;font-weight:700;font-size:10px;">📝 TEMPERAMENT SURVEY</span>' : ''}
                     <span>⏱ ${readTime} min read</span>
                     ${seqLabel || (currentIdx >= 0 ? `<span>📖 Lesson ${currentIdx + 1} of ${courseLessons.length}</span>` : '')}
                     ${note ? '<span style="color:var(--success);">📄 Study notes attached</span>' : ''}
@@ -3916,6 +4368,7 @@ async function viewHubLessonNote(lessonId, courseId) {
                 <div style="font-family:Georgia,'Times New Roman',serif;font-size:16px;line-height:1.85;color:var(--text);white-space:pre-line;padding:0 0 24px 0;border-bottom:1px solid var(--border);">${contentHtml}</div>
                 ${videoHtml ? `<div style="margin-top:20px;">${videoHtml}</div>` : ''}
                 ${quizAlertHtml ? `<div style="margin-top:16px;">${quizAlertHtml}</div>` : ''}
+                ${surveyPanelHtml}
                 <div style="display:flex;justify-content:space-between;gap:8px;margin-top:20px;flex-wrap:wrap;">
                     ${prevLesson ? `<button class="btn btn-outline" onclick="closeModal();viewHubLessonNote('${prevLesson.id}','${courseId}')" style="text-align:left;">← <span style="display:block;font-size:11px;opacity:0.7;">Previous</span><span style="font-weight:600;">${esc(locTitle(prevLesson).text)}</span></button>` : '<div></div>'}
                     ${nextLesson ? `<button class="btn btn-primary" onclick="closeModal();viewHubLessonNote('${nextLesson.id}','${courseId}')" style="text-align:right;">→ <span style="display:block;font-size:11px;opacity:0.8;">Next</span><span style="font-weight:600;">${esc(locTitle(nextLesson).text)}</span></button>` : '<div></div>'}
@@ -3925,6 +4378,9 @@ async function viewHubLessonNote(lessonId, courseId) {
 
         const noteId = note ? note.id : null;
         showModal('📖 ' + locTitle(lesson).text, html, `<button class="btn btn-outline" onclick="hubPrintNote()">🖨 Print</button> <button class="btn btn-outline" onclick="hubCopyNote(\`${safeContent}\`)">📋 Copy</button> ${noteId ? `<button class="btn btn-outline" onclick="downloadNote('${noteId}','pdf')">⬇ PDF</button>` : `<button class="btn btn-outline" onclick="hubDownloadText(\`${safeContent}\`,'${esc(locTitle(lesson).text)}')">⬇ PDF</button>`} ${(me && !dripReadDone) ? '<button class="btn btn-outline" onclick="closeModal();">Close (reading timer pauses)</button>' : '<button class="btn btn-success" onclick="closeModal();renderStudentHub();">✓ Marked as Read</button>'}`);
+        if (surveyCfg && _isStudentHub) {
+            try { await hubSurveyMount(lessonId, courseId, lesson, _comp, dripMode, data); } catch (e) {}
+        }
         // Video already visible (not gated behind reading) -> start watch tracking.
         const _refreshHubLesson = () => {
             try {
@@ -3968,13 +4424,15 @@ async function viewHubLessonNote(lessonId, courseId) {
                         const lbl2 = document.querySelector('#drip-read-label');
                         if (lbl2) lbl2.textContent = '✓ Reading complete';
                         try { clearInterval(window._dripReadTimer); window._dripReadTimer = null; } catch {}
-                        showToast('✓ Notes complete — ' + (vSrc ? 'video unlocked! 🎬' : 'now take the quiz! 📝'));
+                        showToast('✓ Notes complete — ' + (vSrc ? 'video unlocked! 🎬' : (hubSurveyConfig(lesson) ? 'now take the Temperament Survey! 📝' : 'now take the quiz! 📝')));
                         if (typeof evalLessonCompletion === 'function') { try { const dd = await loadStudentHubData(); const lz = (dd.lessons || []).find(x => String(x.id) === String(lidH)); if (lz) await evalLessonCompletion(sidH, lz, { silent: true }); } catch {} }
-                        // Refresh the lesson so Video 1 (or the Quiz when there are
-                        // no videos) is now the open step below the notes.
+                        // Refresh the lesson so Video 1 (or the Quiz/Survey when there are
+                        // no videos) is now the open step below the notes. Do not replace
+                        // the modal while a survey is actively being answered.
                         try {
+                            const surveyActive = !!(window._hubSurvey && String(window._hubSurvey.lessonId) === String(lidH) && window._hubSurvey.mode === 'take');
                             const ov2 = document.getElementById('modal-overlay');
-                            if (ov2 && ov2.classList.contains('active')) await viewHubLessonNote(lidH, courseId);
+                            if (ov2 && ov2.classList.contains('active') && !surveyActive) await viewHubLessonNote(lidH, courseId);
                         } catch (e) {}
                     }
                 } catch {}
