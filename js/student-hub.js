@@ -3502,7 +3502,7 @@ function hubSurveyIntroHtml(st) {
             ${tile('✨', 'Instant profile', 'Percentages + guidance')}
         </div>
         <div style="font-size:12px;color:var(--text-muted);margin-bottom:14px;line-height:1.6;">Display: <b>${esc(layoutText)}</b> · Answer as you usually are most of the time, not as you wish you were.</div>
-        ${draftN > 0 ? `<div style="padding:11px 12px;border:1px solid var(--accent);border-radius:8px;background:var(--bg);margin-bottom:12px;font-size:12px;">You have a saved draft — <b>${draftN} of ${st.questions.length || 80}</b> answered.<div style="display:flex;gap:8px;margin-top:9px;flex-wrap:wrap;"><button class="btn btn-primary" onclick="hubSurveyStart()">Resume Survey</button><button class="btn btn-outline" onclick="hubSurveyRestartDraft()">Start Over</button></div></div>` : `<button class="btn btn-primary" onclick="hubSurveyStart()" style="font-size:14px;padding:10px 22px;">Start Survey →</button>`}
+        ${draftN > 0 ? `<div style="padding:11px 12px;border:1px solid var(--accent);border-radius:8px;background:var(--bg);margin-bottom:12px;font-size:12px;">You have a saved draft — <b>${draftN} of ${st.questions.length || 80}</b> answered.<div style="display:flex;gap:8px;margin-top:9px;flex-wrap:wrap;"><button type="button" class="btn btn-primary" onclick="hubSurveyStart()">Resume Survey</button><button type="button" class="btn btn-outline" onclick="hubSurveyRestartDraft()">Start Over</button></div></div>` : `<button type="button" class="btn btn-primary" onclick="hubSurveyStart()" style="font-size:14px;padding:10px 22px;">Start Survey →</button>`}
         <div style="font-size:11px;color:var(--text-muted);margin-top:12px;line-height:1.5;">Your result is saved privately with your lesson progress and you can view it again here later.</div>
     </div>`;
 }
@@ -3538,7 +3538,7 @@ function hubSurveyTakeHtml(st) {
             </div>`;
         }).join('');
         bodyHtml = `<div style="max-height:560px;overflow-y:auto;padding:0 4px 0 0;">${rows}</div>
-            <div style="display:flex;justify-content:flex-end;margin-top:12px;"><button class="btn btn-success" onclick="hubSurveySubmit()">Submit Survey</button></div>`;
+            <div style="display:flex;justify-content:flex-end;margin-top:12px;"><button type="button" class="btn btn-success" onclick="hubSurveySubmit()">Submit Survey</button></div>`;
     } else if (cfg.layout === 'paged') {
         const pageSize = Math.max(2, Math.min(20, parseInt(cfg.pageSize, 10) || 10));
         const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -3558,10 +3558,10 @@ function hubSurveyTakeHtml(st) {
         }).join('');
         bodyHtml = `<div>${rows}</div>
             <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px;">
-                <button class="btn btn-outline" onclick="hubSurveyPagedNav(-1)" ${st.page <= 0 ? 'disabled' : ''}>← Previous Page</button>
+                <button type="button" class="btn btn-outline" onclick="hubSurveyPagedNav(-1)" ${st.page <= 0 ? 'disabled' : ''}>← Previous Page</button>
                 ${st.page < totalPages - 1
-                    ? `<button class="btn btn-primary" onclick="hubSurveyPagedNav(1)">Next Page →</button>`
-                    : `<button class="btn btn-success" onclick="hubSurveySubmit()">Finish & Submit Survey</button>`}
+                    ? `<button type="button" class="btn btn-primary" onclick="hubSurveyPagedNav(1)">Next Page →</button>`
+                    : `<button type="button" class="btn btn-success" onclick="hubSurveySubmit()">Finish & Submit Survey</button>`}
             </div>`;
     } else {
         locationLabel = `Question ${st.index + 1} of ${total}`;
@@ -3574,11 +3574,11 @@ function hubSurveyTakeHtml(st) {
                 <div style="font-size:11px;color:var(--text-muted);margin-top:12px;">Your answer is saved automatically as you go.</div>
             </div>
             <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;">
-                <button class="btn btn-outline" onclick="hubSurveySingleNav(-1)" ${st.index <= 0 ? 'disabled' : ''}>← Previous</button>
+                <button type="button" class="btn btn-outline" onclick="hubSurveySingleNav(-1)" ${st.index <= 0 ? 'disabled' : ''}>← Previous</button>
                 <span style="font-size:11px;color:var(--text-muted);">${answered} of ${total} answered</span>
                 ${st.index < total - 1
-                    ? `<button class="btn btn-primary" onclick="hubSurveySingleNav(1)">Next →</button>`
-                    : `<button class="btn btn-success" onclick="hubSurveySubmit()">Finish & Submit Survey</button>`}
+                    ? `<button type="button" class="btn btn-primary" onclick="hubSurveySingleNav(1)">Next →</button>`
+                    : `<button type="button" class="btn btn-success" onclick="hubSurveySubmit()">Finish & Submit Survey</button>`}
             </div>`;
     }
     return `<div style="border:1px solid var(--border);border-radius:12px;padding:16px;background:var(--bg-input);">
@@ -3638,7 +3638,7 @@ function hubSurveyResultHtml(st) {
         ${I.encouragement ? `<div style="margin:10px 0;padding:13px 14px;border-left:4px solid var(--accent);border-radius:8px;background:var(--bg);font-size:13.5px;line-height:1.7;font-style:italic;color:var(--text);"><b style="font-style:normal;">🌟 Encouragement:</b> ${esc(I.encouragement)}</div>` : ''}
         ${Array.isArray(I.reflectionPrompts) && I.reflectionPrompts.length ? `<div style="border:1px solid var(--border);border-radius:9px;padding:12px;background:var(--bg);margin-bottom:10px;"><div style="font-weight:800;font-size:12px;color:var(--accent);text-transform:uppercase;letter-spacing:.4px;">💭 Questions for Reflection</div><ul style="margin:7px 0 0;padding-left:20px;font-size:13px;line-height:1.65;color:var(--text);">${list(I.reflectionPrompts)}</ul></div>` : ''}
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;">
-            <button class="btn btn-outline" onclick="hubSurveyRetake()">↻ Retake Survey</button>
+            <button type="button" class="btn btn-outline" onclick="hubSurveyRetake()">↻ Retake Survey</button>
         </div>
         <div style="font-size:10.5px;color:var(--text-muted);margin-top:12px;line-height:1.5;">This survey is a self-reflection tool, not a clinical or psychological diagnosis. Your official percentages come from the survey's Table 2 conversion and are not expected to add up to 100%.</div>
     </div>`;
@@ -3697,10 +3697,17 @@ async function hubSurveyMount(lessonId, courseId, lesson, comp, dripMode, data) 
 function hubSurveyStart() {
     const st = window._hubSurvey;
     if (!st) return;
-    if (st.mode !== 'result' && hubSurveyStepLocked(st.lesson, st.comp, st.data, st.dripMode)) { hubSurveyRender(); return; }
-    st.mode = 'take'; st.submitting = false; hubSurveyRender();
-    const p = document.getElementById('hub-survey-panel');
-    if (p && p.scrollIntoView) { try { p.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {} }
+    try {
+        if (st.mode !== 'result' && hubSurveyStepLocked(st.lesson, st.comp, st.data, st.dripMode)) { hubSurveyRender(); return; }
+        st.mode = 'take'; st.submitting = false; hubSurveyRender();
+        const p = document.getElementById('hub-survey-panel');
+        if (p && p.scrollIntoView) { try { p.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {} }
+    } catch (e) {
+        console.error('hubSurveyStart error:', e);
+        st.mode = 'intro';
+        try { hubSurveyRender(); } catch (e2) {}
+        showToast('Unable to open the Temperament Survey: ' + ((e && e.message) ? e.message : e), { type: 'danger' });
+    }
 }
 function hubSurveyStartFromFlow() {
     const st = window._hubSurvey;
@@ -4187,7 +4194,8 @@ function filterHubNotes() {
     if (emptyEl) emptyEl.style.display = visibleCount === 0 ? 'block' : 'none';
 }
 
-async function viewHubLessonNote(lessonId, courseId) {
+async function viewHubLessonNote(lessonId, courseId, opts) {
+    const _silent = !!(opts && opts.silent);
     try {
         const data = await loadStudentHubData();
         let lesson = (data.lessons || []).find(l => String(l.id) === String(lessonId));
@@ -4376,8 +4384,35 @@ async function viewHubLessonNote(lessonId, courseId) {
             </div>
         `;
 
+        // If this lesson's survey is already open and the learner is answering it,
+        // never replace the modal or reset the survey back to its introduction.
+        // Any background refresh (reading timer, server sync, etc.) only updates
+        // the in-memory progress in that case.
+        try {
+            const _stActive = window._hubSurvey;
+            const _ovActive = document.getElementById('modal-overlay');
+            if (_stActive && String(_stActive.lessonId) === String(lessonId) && _stActive.mode === 'take'
+                && _ovActive && _ovActive.classList.contains('active') && document.getElementById('hub-survey-panel')) {
+                _stActive.comp = _comp || _stActive.comp;
+                _stActive.lesson = lesson || _stActive.lesson;
+                _stActive.data = data || _stActive.data;
+                _stActive.dripMode = !!dripMode;
+                return;
+            }
+        } catch (e) {}
+
         const noteId = note ? note.id : null;
-        showModal('📖 ' + locTitle(lesson).text, html, `<button class="btn btn-outline" onclick="hubPrintNote()">🖨 Print</button> <button class="btn btn-outline" onclick="hubCopyNote(\`${safeContent}\`)">📋 Copy</button> ${noteId ? `<button class="btn btn-outline" onclick="downloadNote('${noteId}','pdf')">⬇ PDF</button>` : `<button class="btn btn-outline" onclick="hubDownloadText(\`${safeContent}\`,'${esc(locTitle(lesson).text)}')">⬇ PDF</button>`} ${(me && !dripReadDone) ? '<button class="btn btn-outline" onclick="closeModal();">Close (reading timer pauses)</button>' : '<button class="btn btn-success" onclick="closeModal();renderStudentHub();">✓ Marked as Read</button>'}`);
+        let _modalShown = false;
+        try {
+            showModal('📖 ' + locTitle(lesson).text, html, `<button class="btn btn-outline" onclick="hubPrintNote()">🖨 Print</button> <button class="btn btn-outline" onclick="hubCopyNote(\`${safeContent}\`)">📋 Copy</button> ${noteId ? `<button class="btn btn-outline" onclick="downloadNote('${noteId}','pdf')">⬇ PDF</button>` : `<button class="btn btn-outline" onclick="hubDownloadText(\`${safeContent}\`,'${esc(locTitle(lesson).text)}')">⬇ PDF</button>`} ${(me && !dripReadDone) ? '<button class="btn btn-outline" onclick="closeModal();">Close (reading timer pauses)</button>' : '<button class="btn btn-success" onclick="closeModal();renderStudentHub();">✓ Marked as Read</button>'}`);
+            _modalShown = true;
+        } catch (modalErr) {
+            console.error('viewHubLessonNote showModal error:', modalErr);
+            const _ovM = document.getElementById('modal-overlay');
+            _modalShown = !!(_ovM && _ovM.classList.contains('active') && document.getElementById('hub-survey-panel'));
+        }
+        if (!_modalShown) throw new Error('Unable to open the lesson');
+        try {
         if (surveyCfg && _isStudentHub) {
             try { await hubSurveyMount(lessonId, courseId, lesson, _comp, dripMode, data); } catch (e) {}
         }
@@ -4425,22 +4460,67 @@ async function viewHubLessonNote(lessonId, courseId) {
                         if (lbl2) lbl2.textContent = '✓ Reading complete';
                         try { clearInterval(window._dripReadTimer); window._dripReadTimer = null; } catch {}
                         showToast('✓ Notes complete — ' + (vSrc ? 'video unlocked! 🎬' : (hubSurveyConfig(lesson) ? 'now take the Temperament Survey! 📝' : 'now take the quiz! 📝')));
-                        if (typeof evalLessonCompletion === 'function') { try { const dd = await loadStudentHubData(); const lz = (dd.lessons || []).find(x => String(x.id) === String(lidH)); if (lz) await evalLessonCompletion(sidH, lz, { silent: true }); } catch {} }
-                        // Refresh the lesson so Video 1 (or the Quiz/Survey when there are
-                        // no videos) is now the open step below the notes. Do not replace
-                        // the modal while a survey is actively being answered.
-                        try {
-                            const surveyActive = !!(window._hubSurvey && String(window._hubSurvey.lessonId) === String(lidH) && window._hubSurvey.mode === 'take');
-                            const ov2 = document.getElementById('modal-overlay');
-                            if (ov2 && ov2.classList.contains('active') && !surveyActive) await viewHubLessonNote(lidH, courseId);
-                        } catch (e) {}
+                        let ddNow = null, lzNow = null;
+                        if (typeof evalLessonCompletion === 'function') { try { ddNow = await loadStudentHubData(); lzNow = (ddNow.lessons || []).find(x => String(x.id) === String(lidH)); if (lzNow) await evalLessonCompletion(sidH, lzNow, { silent: true }); } catch {} }
+                        try { if (!ddNow) ddNow = await loadStudentHubData(); if (!lzNow) lzNow = (ddNow.lessons || []).find(x => String(x.id) === String(lidH)); } catch {}
+                        const dcNow = (typeof _dripC !== 'undefined' && _dripC) ? (_dripC[lidH] || _comp) : _comp;
+                        const liveLesson = lzNow || lesson;
+                        const liveSurveyCfg = hubSurveyConfig(liveLesson);
+                        // Update the flow strip and survey panel in place. A survey-only
+                        // lesson must never re-render/replace the open modal here: that
+                        // used to reset the survey back to its introduction and could
+                        // surface a false "Error opening note" toast.
+                        if (liveSurveyCfg) {
+                            try {
+                                if (lzNow && dripMode) {
+                                    const flowEl = document.getElementById('hub-lesson-flow');
+                                    if (flowEl) {
+                                        const tmpFlow = document.createElement('div');
+                                        tmpFlow.innerHTML = hubLessonFlowHtml(lzNow, dcNow, ddNow || data);
+                                        const freshFlow = tmpFlow.querySelector('#hub-lesson-flow');
+                                        if (freshFlow) flowEl.replaceWith(freshFlow);
+                                    }
+                                }
+                                const stNow = window._hubSurvey;
+                                if (stNow && String(stNow.lessonId) === String(lidH) && document.getElementById('hub-survey-panel')) {
+                                    stNow.comp = dcNow || stNow.comp;
+                                    stNow.lesson = liveLesson || stNow.lesson;
+                                    stNow.data = ddNow || stNow.data || data;
+                                    stNow.dripMode = !!dripMode;
+                                    if (stNow.mode !== 'take') hubSurveyRender();
+                                }
+                            } catch (e) {}
+                        }
+                        const liveQuizzes = ((ddNow && ddNow.quizzes) || (data && data.quizzes) || []).filter(q => q && String(q.lessonId) === String(lidH) && q.published !== false);
+                        const liveVideos = (typeof hubLessonVideos === 'function') ? hubLessonVideos(liveLesson) : [];
+                        const surveyOnlyLesson = !!(liveSurveyCfg && !liveVideos.length && !liveQuizzes.length);
+                        // Refresh the lesson so Video 1 / Quiz (when present) is now the open
+                        // step below the notes. Survey-only lessons are updated in place above;
+                        // never replace the modal while a survey is actively being answered, and
+                        // never let a background refresh raise a false "Error opening note".
+                        if (!surveyOnlyLesson) {
+                            try {
+                                const surveyActive = !!(window._hubSurvey && String(window._hubSurvey.lessonId) === String(lidH) && window._hubSurvey.mode === 'take');
+                                const ov2 = document.getElementById('modal-overlay');
+                                if (ov2 && ov2.classList.contains('active') && !surveyActive) await viewHubLessonNote(lidH, courseId, { silent: true });
+                            } catch (e) {}
+                        }
                     }
                 } catch {}
             }, 5000);
         }
+        } catch (setupErr) {
+            console.error('viewHubLessonNote setup error:', setupErr);
+            // The lesson modal is already on screen. Make sure its survey panel is
+            // still mounted so optional video-tracking/timer setup can never block
+            // or reset the survey.
+            if (surveyCfg && _isStudentHub) {
+                try { await hubSurveyMount(lessonId, courseId, lesson, _comp, dripMode, data); } catch (e) {}
+            }
+        }
     } catch (err) {
         console.error('viewHubLessonNote error:', err);
-        showToast('Error opening note', { type: 'danger' });
+        if (!_silent) showToast('Error opening note', { type: 'danger' });
     }
 }
 
