@@ -3501,8 +3501,9 @@ function hubSurveyIntroHtml(st) {
             ${tile('⏱', '10–15 minutes', 'Take your time')}
             ${tile('✨', 'Instant profile', 'Percentages + guidance')}
         </div>
+        <!-- Prominent full-width start button — impossible to miss on mobile, no hunting -->
+        ${draftN > 0 ? `<div style="margin-bottom:10px;"><div style="font-size:12px;color:var(--text-muted);margin-bottom:6px;">You have a saved draft — <b>${draftN} of ${st.questions.length || 80}</b> answered.</div><button type="button" class="btn btn-primary" onclick="hubSurveyStart()" style="width:100%;font-size:16px;padding:14px 22px;background:var(--accent);color:#fff;border:none;border-radius:10px;font-weight:800;box-shadow:0 2px 10px rgba(0,0,0,0.15);">Resume Survey →</button> <button type="button" class="btn btn-outline" onclick="hubSurveyRestartDraft()" style="width:100%;font-size:14px;padding:12px 22px;margin-top:8px;border-radius:10px;">Start Over</button></div>` : `<button type="button" class="btn btn-primary" onclick="hubSurveyStart()" style="width:100%;font-size:16px;padding:16px 22px;margin-bottom:14px;background:var(--accent);color:#fff;border:none;border-radius:10px;font-weight:800;box-shadow:0 2px 10px rgba(0,0,0,0.15);">Start Survey →</button>`}
         <div style="font-size:12px;color:var(--text-muted);margin-bottom:14px;line-height:1.6;">Display: <b>${esc(layoutText)}</b> · Answer as you usually are most of the time, not as you wish you were.</div>
-        ${draftN > 0 ? `<div style="padding:11px 12px;border:1px solid var(--accent);border-radius:8px;background:var(--bg);margin-bottom:12px;font-size:12px;">You have a saved draft — <b>${draftN} of ${st.questions.length || 80}</b> answered.<div style="display:flex;gap:8px;margin-top:9px;flex-wrap:wrap;"><button type="button" class="btn btn-primary" onclick="hubSurveyStart()">Resume Survey</button><button type="button" class="btn btn-outline" onclick="hubSurveyRestartDraft()">Start Over</button></div></div>` : `<button type="button" class="btn btn-primary" onclick="hubSurveyStart()" style="font-size:14px;padding:10px 22px;">Start Survey →</button>`}
         <div style="font-size:11px;color:var(--text-muted);margin-top:12px;line-height:1.5;">Your result is saved privately with your lesson progress and you can view it again here later.</div>
     </div>`;
 }
@@ -4494,6 +4495,17 @@ async function viewHubLessonNote(lessonId, courseId, opts) {
                         const liveQuizzes = ((ddNow && ddNow.quizzes) || (data && data.quizzes) || []).filter(q => q && String(q.lessonId) === String(lidH) && q.published !== false);
                         const liveVideos = (typeof hubLessonVideos === 'function') ? hubLessonVideos(liveLesson) : [];
                         const surveyOnlyLesson = !!(liveSurveyCfg && !liveVideos.length && !liveQuizzes.length);
+                        // Auto-advance: on a survey-only lesson, once reading is done, start
+                        // the survey automatically instead of asking the learner to find a
+                        // Start Survey button.
+                        if (surveyOnlyLesson) {
+                            const stAuto = window._hubSurvey;
+                            if (stAuto && String(stAuto.lessonId) === String(lidH) && stAuto.mode === 'intro') {
+                                stAuto.mode = 'take';
+                                stAuto.submitting = false;
+                                hubSurveyRender();
+                            }
+                        }
                         // Refresh the lesson so Video 1 / Quiz (when present) is now the open
                         // step below the notes. Survey-only lessons are updated in place above;
                         // never replace the modal while a survey is actively being answered, and
