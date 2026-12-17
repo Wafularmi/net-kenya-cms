@@ -3712,7 +3712,10 @@ function hubSurveyStart() {
 }
 function hubSurveyStartFromFlow() {
     const st = window._hubSurvey;
-    if (st && st.mode === 'intro') { hubSurveyStart(); return; }
+    if (!st) return;
+    // If a result already exists, show it; otherwise start (or resume) the survey.
+    if (st.mode === 'result' && st.result) { hubSurveyRender(); return; }
+    hubSurveyStart();
     const p = document.getElementById('hub-survey-panel');
     if (p && p.scrollIntoView) { try { p.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {} }
 }
