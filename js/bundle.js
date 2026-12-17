@@ -23279,27 +23279,36 @@ function noteLangBlockHtml(note) {
     return `<div class="form-group"><label>Language</label><div style="display:flex;gap:4px;margin-bottom:8px;"><button type="button" class="btn btn-sm btn-primary" id="note-lang-en-btn" onclick="setNoteLang('en')" style="font-size:11px;">English</button><button type="button" class="btn btn-sm btn-outline" id="note-lang-sw-btn" onclick="setNoteLang('sw')" style="font-size:11px;">Kiswahili</button></div></div>
     <div id="note-lang-en-fields">
         <div class="form-group"><label>Title (English) *</label><input type="text" id="note-title" value="${note ? note.title : ''}" required></div>
-        <div class="form-group"><label>Content (English) *</label><textarea id="note-content" rows="10" placeholder="Paste or type your study notes here. These can be sent to students via WhatsApp.">${note ? note.content || '' : ''}</textarea><div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;"><button type="button" class="btn btn-outline btn-sm" onclick="openNoteTableBuilder('en')">▦ Insert Table</button><span style="font-size:10px;color:var(--text-muted);">Tables use <code>[TABLE] … [/TABLE]</code> with columns separated by <code>|</code> — you can edit the inserted text afterwards.</span></div></div>
+        <div class="form-group"><label>Content (English) *</label><textarea id="note-content" rows="10" placeholder="Paste or type your study notes here. These can be sent to students via WhatsApp.">${note ? note.content || '' : ''}</textarea><div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;"><button type="button" class="btn btn-outline btn-sm" onclick="openNoteTableBuilder('en')">▦ Insert Table</button><span style="font-size:11px;color:var(--text-muted);line-height:1.45;">Click <b>Insert Table</b> → set rows &amp; columns → click <b>Create / Reset Grid</b> → type your data in the boxes → click <b>Insert Table into Note</b>.</span></div></div>
     </div>
     <div id="note-lang-sw-fields" style="display:none;">
         <div class="form-group"><label>Kichwa (Kiswahili)</label><input type="text" id="note-title-sw" value="${note ? note.titleSw || '' : ''}"></div>
-        <div class="form-group"><label>Maudhui (Kiswahili)</label><textarea id="note-content-sw" rows="10" placeholder="Ingiza tafsiri ya Kiswahili hapa, au tumia kitufe cha Tafsiri.">${note ? note.contentSw || '' : ''}</textarea><div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;"><button type="button" class="btn btn-outline btn-sm" onclick="openNoteTableBuilder('sw')">▦ Insert Table</button><span style="font-size:10px;color:var(--text-muted);">Tables use <code>[TABLE] … [/TABLE]</code> with columns separated by <code>|</code>.</span></div></div>
+        <div class="form-group"><label>Maudhui (Kiswahili)</label><textarea id="note-content-sw" rows="10" placeholder="Ingiza tafsiri ya Kiswahili hapa, au tumia kitufe cha Tafsiri.">${note ? note.contentSw || '' : ''}</textarea><div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;"><button type="button" class="btn btn-outline btn-sm" onclick="openNoteTableBuilder('sw')">▦ Insert Table</button><span style="font-size:11px;color:var(--text-muted);line-height:1.45;">Click <b>Insert Table</b> → set rows &amp; columns → click <b>Create / Reset Grid</b> → type your data in the boxes → click <b>Insert Table into Note</b>.</span></div></div>
     </div>
     <div id="note-table-builder" style="display:none;border:1px solid var(--border);border-radius:8px;padding:10px;margin:10px 0;background:var(--bg-input);">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <b style="font-size:12px;">▦ Table Builder <span id="note-table-target-label" style="font-weight:400;color:var(--text-muted);"></span></b>
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-                <label style="font-size:11px;">Rows <input type="number" id="note-table-rows" min="1" max="30" value="3" style="width:52px;padding:3px 5px;"></label>
+                <label style="font-size:11px;">Rows (total) <input type="number" id="note-table-rows" min="1" max="30" value="3" style="width:52px;padding:3px 5px;"></label>
                 <label style="font-size:11px;">Columns <input type="number" id="note-table-cols" min="1" max="8" value="2" style="width:52px;padding:3px 5px;"></label>
-                <label style="font-size:11px;display:flex;gap:3px;align-items:center;"><input type="checkbox" id="note-table-header" checked onchange="refreshNoteTableHeaderRow()"> Header row</label>
+                <label style="font-size:11px;display:flex;gap:3px;align-items:center;"><input type="checkbox" id="note-table-header" checked onchange="refreshNoteTableHeaderRow()"> First row is header</label>
                 <button type="button" class="btn btn-outline btn-sm" onclick="buildNoteTableGrid()">Create / Reset Grid</button>
             </div>
         </div>
+        <div style="border:1px dashed var(--border);border-radius:6px;padding:8px 10px;margin-top:8px;background:var(--bg-card);font-size:11px;line-height:1.55;">
+            <b>How to build a table and enter data:</b>
+            <ol style="margin:4px 0 0 18px;padding:0;">
+                <li>Enter the number of <b>Rows (total)</b> and <b>Columns</b> you need. Row 1 is the header when <b>First row is header</b> is ticked.</li>
+                <li>Click <b>Create / Reset Grid</b> to build the empty table boxes.</li>
+                <li>Click inside each box and type your data — use the <b>Header</b> boxes for column titles (e.g. Name, Score) and the <b>Cell</b> boxes for the data.</li>
+                <li>Click <b>Insert Table into Note</b>. The table is placed at your cursor in the note; you can edit the text or markers afterwards.</li>
+            </ol>
+            <div style="margin-top:6px;color:var(--text-muted);">Manual format: starts with <code>[TABLE]</code>, ends with <code>[/TABLE]</code>. Each line is a row; separate columns with <code>|</code>. Example: <code>| Name | Score |</code> then <code>| Alice | 90 |</code>.</div>
+        </div>
         <div id="note-table-grid" style="overflow-x:auto;margin-top:8px;"></div>
-        <div style="font-size:10px;color:var(--text-muted);margin-top:6px;">Rows includes the header row when Header row is ticked. Each cell becomes one table cell; <code>|</code> is escaped automatically.</div>
         <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:8px;flex-wrap:wrap;">
             <button type="button" class="btn btn-outline btn-sm" onclick="closeNoteTableBuilder()">Cancel</button>
-            <button type="button" class="btn btn-primary btn-sm" onclick="insertNoteTable()">Insert Table</button>
+            <button type="button" class="btn btn-primary btn-sm" onclick="insertNoteTable()">Insert Table into Note</button>
         </div>
     </div>
     <div style="display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap;">
