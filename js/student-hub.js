@@ -3385,12 +3385,18 @@ function hubLessonFlowHtml(lesson, comp, data) {
         const isCurrent = !done && !locked && current;
         if (isCurrent) current = false;
         const icon = done ? '✅' : (isCurrent ? (it.type === 'survey' ? '📝' : '▶') : '🔒');
-        const stateTxt = done ? 'Done' : (isCurrent ? 'Open now' : (locked ? 'Locked — finish the step above first' : 'Locked'));
+        const stateTxt = done ?
+            (typeof appLang === 'function' && appLang() === 'sw' ? 'Imesimamisha' : 'Done')
+            : (isCurrent ?
+                (typeof appLang === 'function' && appLang() === 'sw' ? 'Inafunguliwa sasa' : 'Open now')
+                : (locked ?
+                    (typeof appLang === 'function' && appLang() === 'sw' ? 'Iliifungiwa — fungua hatua iliyopanda' : 'Locked — finish the step above first')
+                    : (typeof appLang === 'function' && appLang() === 'sw' ? 'Iliifungiwa' : 'Locked')));
         const color = done ? 'var(--success)' : (isCurrent ? 'var(--accent)' : 'var(--text-muted)');
         const action = (it.type === 'quiz' && isCurrent)
-            ? ` <button class="btn btn-primary btn-sm" onclick="event.stopPropagation();hubGoToQuiz('${esc(it.quizId)}')" style="padding:3px 10px;font-size:11px;">Take Quiz</button>`
+            ? ` <button class="btn btn-primary btn-sm" onclick="event.stopPropagation();hubGoToQuiz('${esc(it.quizId)}')" style="padding:3px 10px;font-size:11px;">${typeof appLang === 'function' && appLang() === 'sw' ? 'Piga Msaada' : 'Take Quiz'}</button>`
             : ((it.type === 'survey' && (isCurrent || done))
-                ? ` <button class="btn btn-primary btn-sm" onclick="event.stopPropagation();hubSurveyStartFromFlow()" style="padding:3px 10px;font-size:11px;">${surveyDone ? 'View Results' : 'Start Survey'}</button>`
+                ? ` <button class="btn btn-primary btn-sm" onclick="event.stopPropagation();hubSurveyStartFromFlow()" style="padding:3px 10px;font-size:11px;">${surveyDone ? (typeof appLang === 'function' && appLang() === 'sw' ? 'Tazama Matokeo' : 'View Results') : (typeof appLang === 'function' && appLang() === 'sw' ? 'Anza Mchakato' : 'Start Survey')}</button>`
                 : '');
         return `<div style="display:flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid ${isCurrent ? 'var(--accent)' : 'var(--border)'};border-radius:8px;background:${isCurrent ? 'var(--bg-input)' : 'transparent'};">
             <span style="font-size:14px;">${icon}</span>
@@ -3399,7 +3405,7 @@ function hubLessonFlowHtml(lesson, comp, data) {
         </div>`;
     }).join('');
     return `<div id="hub-lesson-flow" style="margin-bottom:14px;">
-        <div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px;">Lesson flow — work through the steps in order</div>
+        <div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px;">${typeof appLang === 'function' && appLang() === 'sw' ? 'Mchakato wa Somo — fungua hatua kwa msingi' : 'Lesson flow — work through the steps in order'}</div>
         <div style="display:flex;flex-direction:column;gap:6px;">${rows}</div>
     </div>`;
 }
@@ -3483,30 +3489,46 @@ function hubSurveyChoiceButtons(qid, selected, compact) {
         <button type="button" onclick="hubSurveyAnswer(${Number(qid)}, 'NO')" style="${noStyle}">✗ NO</button>
     </div>`;
 }
-function hubSurveyIntroHtml(st) {
+function hubSurveyIntroHtml(st, lang) {
     const cfg = st.cfg || {};
-    const layoutText = cfg.layout === 'single'
-        ? 'One question per screen'
-        : (cfg.layout === 'all' ? 'All 80 questions on one page' : 'Several questions per page (' + cfg.pageSize + ' per page)');
+    const isSw = lang === 'sw';
+    const layoutText = isSw
+        ? (cfg.layout === 'single'
+            ? 'Kila swali kwenye ukurasa'
+            : (cfg.layout === 'all' ? 'Maswali yote kwenye ukurasa moja' : 'Kila ukurasa na maswali ' + cfg.pageSize))
+        : (cfg.layout === 'single'
+            ? 'One question per screen'
+            : (cfg.layout === 'all' ? 'All 80 questions on one page' : 'Several questions per page (' + cfg.pageSize + ' per page)'));
     const draftN = hubSurveyDraftCount(st);
-    const instructions = (st.config && st.config.instructions) || 'Answer each question honestly with Yes or No based on how you usually are (not how you wish to be). There are 80 questions. When you finish, your temperament profile will be calculated automatically.';
+    const instructions = (st.config && st.config.instructions) || (isSw
+        ? 'Jibu kila swali kwa juu au la juu kama unavyo kawaida (si jinsi unavyotaka kuwa). Kuna maswali 80. Ukipanua, profaili yako ya tabia itahesabiwa.'
+        : 'Answer each question honestly with Yes or No based on how you usually are (not how you wish to be). There are 80 questions. When you finish, your temperament profile will be calculated automatically.');
     const tile = (icon, title, sub) => `<div style="padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);"><div style="font-size:16px;">${icon}</div><div style="font-weight:700;font-size:12px;margin-top:2px;">${esc(title)}</div><div style="font-size:10px;color:var(--text-muted);margin-top:1px;">${esc(sub)}</div></div>`;
+    const startBtnLabel = isSw ? 'Anza Mchakato →' : 'Start Survey →';
+    const resumeBtnLabel = isSw ? 'Endesha Tena →' : 'Resume Survey →';
+    const restartBtnLabel = isSw ? 'Anza Mwanzo' : 'Start Over';
+    const savedDraftLabel = isSw ? 'Una mchanganyiko uliopangwa — <b>' : 'You have a saved draft — <b>';
+    const savedDraftSuffix = isSw ? '<b> yaliyojibiwa.</b></div>' : '<b> answered.</b></div>';
+    const resultSavedLabel = isSw ? 'Matokeo yako yamesimamishwa kwa faragha na uwezekano wa kuwa na mafanikio.' : 'Your result is saved privately with your lesson progress and you can view it again here later.';
+    const headerLabel = isSw ? 'Somo 7 · Mchakato wa Tabia' : 'Lesson 7 · Temperament Survey';
+    const headingLabel = isSw ? 'Jua tabia yako ya tabia' : 'Discover your temperament blend';
     return `<div style="border:1px solid var(--border);border-radius:12px;padding:18px;background:var(--bg-input);">
-        <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:var(--accent);text-transform:uppercase;">Lesson 7 · Temperament Survey</div>
-        <h3 style="margin:6px 0 6px;font-size:22px;color:var(--text);">Discover your temperament blend</h3>
+        <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:var(--accent);text-transform:uppercase;">${esc(headerLabel)}</div>
+        <h3 style="margin:6px 0 6px;font-size:22px;color:var(--text);">${esc(headingLabel)}</h3>
         <p style="margin:0 0 14px;font-size:13px;line-height:1.7;color:var(--text-muted);">${esc(instructions)}</p>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:14px;">
-            ${tile('📝', '80 questions', 'All answers required')}
-            ${tile('✓✗', 'Yes or No', 'No right or wrong answers')}
-            ${tile('⏱', '10–15 minutes', 'Take your time')}
-            ${tile('✨', 'Instant profile', 'Percentages + guidance')}
+            ${tile('📝', isSw ? 'Maswali 80' : '80 questions', isSw ? 'Majibu yote lazima' : 'All answers required')}
+            ${tile('✓✗', isSw ? 'NDIO au LA' : 'Yes or No', isSw ? 'Hakuna sahihi au batili' : 'No right or wrong answers')}
+            ${tile('⏱', isSw ? 'Dakika 10–15' : '10–15 minutes', isSw ? 'Chukua muda wako' : 'Take your time')}
+            ${tile('✨', isSw ? 'Profaili ya Haraka' : 'Instant profile', isSw ? 'Asilimia + msaada' : 'Percentages + guidance')}
         </div>
         <!-- Prominent full-width start button — impossible to miss on mobile, no hunting -->
-        ${draftN > 0 ? `<div style="margin-bottom:10px;"><div style="font-size:12px;color:var(--text-muted);margin-bottom:6px;">You have a saved draft — <b>${draftN} of ${st.questions.length || 80}</b> answered.</div><button type="button" class="btn btn-primary" onclick="hubSurveyStart()" style="width:100%;font-size:16px;padding:14px 22px;background:var(--accent);color:#fff;border:none;border-radius:10px;font-weight:800;box-shadow:0 2px 10px rgba(0,0,0,0.15);">Resume Survey →</button> <button type="button" class="btn btn-outline" onclick="hubSurveyRestartDraft()" style="width:100%;font-size:14px;padding:12px 22px;margin-top:8px;border-radius:10px;">Start Over</button></div>` : `<button type="button" class="btn btn-primary" onclick="hubSurveyStart()" style="width:100%;font-size:16px;padding:16px 22px;margin-bottom:14px;background:var(--accent);color:#fff;border:none;border-radius:10px;font-weight:800;box-shadow:0 2px 10px rgba(0,0,0,0.15);">Start Survey →</button>`}
+        ${draftN > 0 ? `<div style="margin-bottom:10px;"><div style="font-size:12px;color:var(--text-muted);margin-bottom:6px;">${esc(savedDraftLabel)}${draftN} of ${st.questions.length || 80}${esc(savedDraftSuffix)}<div style="display:flex;gap:8px;margin-top:9px;flex-wrap:wrap;"><button type="button" class="btn btn-primary" onclick="hubSurveyStart()" style="width:100%;font-size:16px;padding:14px 22px;background:var(--accent);color:#fff;border:none;border-radius:10px;font-weight:800;box-shadow:0 2px 10px rgba(0,0,0,0.15);">${esc(resumeBtnLabel)}</button> <button type="button" class="btn btn-outline" onclick="hubSurveyRestartDraft()" style="width:100%;font-size:14px;padding:12px 22px;margin-top:8px;border-radius:10px;">${esc(restartBtnLabel)}</button></div></div>` : `<button type="button" class="btn btn-primary" onclick="hubSurveyStart()" style="width:100%;font-size:16px;padding:16px 22px;margin-bottom:14px;background:var(--accent);color:#fff;border:none;border-radius:10px;font-weight:800;box-shadow:0 2px 10px rgba(0,0,0,0.15);">${esc(startBtnLabel)}</button>`}
         <div style="font-size:12px;color:var(--text-muted);margin-bottom:14px;line-height:1.6;">Display: <b>${esc(layoutText)}</b> · Answer as you usually are most of the time, not as you wish you were.</div>
-        <div style="font-size:11px;color:var(--text-muted);margin-top:12px;line-height:1.5;">Your result is saved privately with your lesson progress and you can view it again here later.</div>
+        <div style="font-size:11px;color:var(--text-muted);margin-top:12px;line-height:1.5;">${esc(resultSavedLabel)}</div>
     </div>`;
 }
+
 function hubSurveyLockedHtml() {
     return `<div style="border:1px dashed var(--border);border-radius:12px;padding:18px;background:var(--bg-input);">
         <div style="font-size:28px;">🔒</div>
@@ -3514,23 +3536,24 @@ function hubSurveyLockedHtml() {
         <div style="font-size:12px;color:var(--text-muted);line-height:1.6;">Complete the earlier lesson steps first — the notes, lesson videos and quiz. The survey opens automatically once those steps are done.</div>
     </div>`;
 }
-function hubSurveyTakeHtml(st) {
+function hubSurveyTakeHtml(st, lang) {
     const total = st.questions.length || 80;
     const answered = hubSurveyDraftCount(st);
     const pct = total ? Math.round(answered / total * 100) : 0;
     const cfg = st.cfg || {};
+    const isSw = lang === 'sw';
     if (st.submitting) {
         return `<div style="border:1px solid var(--border);border-radius:12px;padding:18px;background:var(--bg-input);">
             <div style="padding:32px 14px;text-align:center;">
                 <div style="font-size:30px;">⏳</div>
-                <div style="font-weight:700;margin-top:8px;">Scoring your answers…</div>
-                <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">Preparing your temperament percentages and personal summary.</div>
+                <div style="font-weight:700;margin-top:8px;">${isSw ? 'Inateguleza majibu yako…' : 'Scoring your answers…'}</div>
+                <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">${isSw ? 'Inateguleza asilimia za tabia na muhtasari wako binafsi.' : 'Preparing your temperament percentages and personal summary.'}</div>
             </div>
         </div>`;
     }
     let bodyHtml = '', locationLabel = '';
     if (cfg.layout === 'all') {
-        locationLabel = 'All questions on one page';
+        locationLabel = isSw ? 'Maswali yote kwenye ukurasa moja' : 'All questions on one page';
         const rows = st.questions.map(q => {
             const sel = st.answers[String(q.id)] || '';
             return `<div id="hub-survey-q-${esc(q.id)}" style="display:flex;gap:10px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--border);">
@@ -3539,7 +3562,7 @@ function hubSurveyTakeHtml(st) {
             </div>`;
         }).join('');
         bodyHtml = `<div style="max-height:560px;overflow-y:auto;padding:0 4px 0 0;">${rows}</div>
-            <div style="display:flex;justify-content:flex-end;margin-top:12px;"><button type="button" class="btn btn-success" onclick="hubSurveySubmit()">Submit Survey</button></div>`;
+            <div style="display:flex;justify-content:flex-end;margin-top:12px;"><button type="button" class="btn btn-success" onclick="hubSurveySubmit()">${isSw ? 'Pigia Mchakato' : 'Submit Survey'}</button></div>`;
     } else if (cfg.layout === 'paged') {
         const pageSize = Math.max(2, Math.min(20, parseInt(cfg.pageSize, 10) || 10));
         const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -3547,7 +3570,7 @@ function hubSurveyTakeHtml(st) {
         const start = st.page * pageSize;
         const items = st.questions.slice(start, start + pageSize);
         const end = start + items.length;
-        locationLabel = `Page ${st.page + 1} of ${totalPages} · Questions ${start + 1}–${end} of ${total}`;
+        locationLabel = `Page ${st.page + 1} of ${totalPages} \u00b7 Questions ${start + 1}\u2013${end} of ${total}`;
         const rows = items.map(q => {
             const sel = st.answers[String(q.id)] || '';
             return `<div id="hub-survey-q-${esc(q.id)}" style="padding:11px 0;border-bottom:1px solid var(--border);">
@@ -3559,33 +3582,33 @@ function hubSurveyTakeHtml(st) {
         }).join('');
         bodyHtml = `<div>${rows}</div>
             <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px;">
-                <button type="button" class="btn btn-outline" onclick="hubSurveyPagedNav(-1)" ${st.page <= 0 ? 'disabled' : ''}>← Previous Page</button>
+                <button type="button" class="btn btn-outline" onclick="hubSurveyPagedNav(-1)" ${st.page <= 0 ? 'disabled' : ''}>${isSw ? '\u2190 Ukurasa iliyopita' : '\u2190 Previous Page'}</button>
                 ${st.page < totalPages - 1
-                    ? `<button type="button" class="btn btn-primary" onclick="hubSurveyPagedNav(1)">Next Page →</button>`
-                    : `<button type="button" class="btn btn-success" onclick="hubSurveySubmit()">Finish & Submit Survey</button>`}
+                    ? `<button type="button" class="btn btn-primary" onclick="hubSurveyPagedNav(1)">${isSw ? 'Ukurasa uja \u2192' : 'Next Page \u2192'}</button>`
+                    : `<button type="button" class="btn btn-success" onclick="hubSurveySubmit()">${isSw ? 'Mwisho na Pigia Mchakato' : 'Finish & Submit Survey'}</button>`}
             </div>`;
     } else {
-        locationLabel = `Question ${st.index + 1} of ${total}`;
+        locationLabel = isSw ? `Swali ${st.index + 1} of ${total}` : `Question ${st.index + 1} of ${total}`;
         const q = st.questions[st.index] || { id: '', number: st.index + 1, text: '' };
         const sel = st.answers[String(q.id)] || '';
         bodyHtml = `<div id="hub-survey-q-${esc(q.id)}" style="border:1px solid var(--border);border-radius:12px;padding:18px;background:var(--bg);margin-bottom:12px;">
-                <div style="font-size:11px;font-weight:800;color:var(--accent);text-transform:uppercase;letter-spacing:.6px;">Question ${esc(q.number)} of ${total}</div>
+                <div style="font-size:11px;font-weight:800;color:var(--accent);text-transform:uppercase;letter-spacing:.6px;">${isSw ? 'Swali' : 'Question'} ${esc(q.number)} of ${total}</div>
                 <div style="font-size:17px;line-height:1.65;margin:10px 0 18px;color:var(--text);">${esc(q.text)}</div>
                 ${hubSurveyChoiceButtons(q.id, sel, false)}
-                <div style="font-size:11px;color:var(--text-muted);margin-top:12px;">Your answer is saved automatically as you go.</div>
+                <div style="font-size:11px;color:var(--text-muted);margin-top:12px;">${isSw ? 'Jibu lako litasimamishwa kwa mafanikio wakati unapanga.' : 'Your answer is saved automatically as you go.'}</div>
             </div>
             <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;">
-                <button type="button" class="btn btn-outline" onclick="hubSurveySingleNav(-1)" ${st.index <= 0 ? 'disabled' : ''}>← Previous</button>
+                <button type="button" class="btn btn-outline" onclick="hubSurveySingleNav(-1)" ${st.index <= 0 ? 'disabled' : ''}>${isSw ? '\u2190 Iliyopita' : '\u2190 Previous'}</button>
                 <span style="font-size:11px;color:var(--text-muted);">${answered} of ${total} answered</span>
                 ${st.index < total - 1
-                    ? `<button type="button" class="btn btn-primary" onclick="hubSurveySingleNav(1)">Next →</button>`
-                    : `<button type="button" class="btn btn-success" onclick="hubSurveySubmit()">Finish & Submit Survey</button>`}
+                    ? `<button type="button" class="btn btn-primary" onclick="hubSurveySingleNav(1)">${isSw ? 'Baadaye \u2192' : 'Next \u2192'}</button>`
+                    : `<button type="button" class="btn btn-success" onclick="hubSurveySubmit()">${isSw ? 'Mwisho na Pigia Mchakato' : 'Finish & Submit Survey'}</button>`}
             </div>`;
     }
     return `<div style="border:1px solid var(--border);border-radius:12px;padding:16px;background:var(--bg-input);">
         <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
-            <div><div style="font-size:10px;font-weight:800;letter-spacing:1px;color:var(--accent);text-transform:uppercase;">Temperament Survey</div><div style="font-size:12px;color:var(--text-muted);margin-top:2px;">${esc(locationLabel)}</div></div>
-            <div style="font-size:12px;font-weight:700;color:var(--text);">${answered} / ${total} answered${answered === total ? ' ✓' : ''}</div>
+            <div><div style="font-size:10px;font-weight:800;letter-spacing:1px;color:var(--accent);text-transform:uppercase;">${isSw ? 'Mchakato wa Tabia' : 'Temperament Survey'}</div><div style="font-size:12px;color:var(--text-muted);margin-top:2px;">${esc(locationLabel)}</div></div>
+            <div style="font-size:12px;font-weight:700;color:var(--text);">${answered} / ${total} answered${answered === total ? ' \u2713' : ''}</div>
         </div>
         <div style="height:8px;background:var(--bg);border-radius:4px;overflow:hidden;margin-bottom:14px;"><div style="height:100%;width:${pct}%;background:linear-gradient(90deg,var(--accent),var(--success));transition:width .25s;"></div></div>
         ${bodyHtml}
@@ -3597,10 +3620,11 @@ function _hubSurveyLearnerName() {
         return String(cu && (cu.name || cu.username || cu.studentId || cu.id || 'Learner')).trim() || 'Learner';
     } catch (e) { return 'Learner'; }
 }
-function hubSurveyResultHtml(st) {
+function hubSurveyResultHtml(st, lang) {
     const r = st.result || {};
     const I = r.interpretation || {};
     const learner = _hubSurveyLearnerName();
+    const isSw = lang === 'sw';
     const colors = { choleric: '#dc2626', sanguine: '#d97706', melancholic: '#6d28d9', phlegmatic: '#0f766e' };
     const cards = (Array.isArray(I.cards) && I.cards.length)
         ? I.cards
@@ -3627,26 +3651,26 @@ function hubSurveyResultHtml(st) {
     const completed = hubSurveyFmtDate(st.completedAt || r.completedAt);
     return `<div style="border:1px solid var(--border);border-radius:12px;padding:18px;background:var(--bg-input);">
         <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;">
-            <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:var(--accent);text-transform:uppercase;">Your Temperament Profile</div>
-            ${completed ? `<div style="font-size:10px;color:var(--text-muted);">Completed ${esc(completed)}</div>` : ''}
+            <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:var(--accent);text-transform:uppercase;">${isSw ? 'Profiles yako ya Tabia' : 'Your Temperament Profile'}</div>
+            ${completed ? `<div style="font-size:10px;color:var(--text-muted);">${isSw ? 'Imekamilika' : 'Completed'} ${esc(completed)}</div>` : ''}
         </div>
-        <h3 style="margin:6px 0 3px;font-size:23px;color:var(--text);line-height:1.25;">${esc(I.profileName || 'Your Temperament Blend')} <span style="font-size:12px;font-weight:600;color:var(--text-muted);">— ${esc(learner)}</span></h3>
+        <h3 style="margin:6px 0 3px;font-size:23px;color:var(--text);line-height:1.25;">${esc(I.profileName || (isSw ? 'Mlinganyo wako wa Tabia' : 'Your Temperament Blend'))} <span style="font-size:12px;font-weight:600;color:var(--text-muted);">— ${esc(learner)}</span></h3>
         <div style="font-size:12.5px;color:var(--accent);font-weight:700;">${esc(I.subtitle || '')}</div>
         <p style="font-size:13.5px;line-height:1.75;color:var(--text);margin:10px 0 14px;">${esc(I.summary || '')}</p>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin-bottom:8px;">${cardsHtml}</div>
         <div style="font-size:10.5px;color:var(--text-muted);line-height:1.5;margin-bottom:14px;">${esc(I.percentNote || '')}</div>
-        ${Array.isArray(I.strengths) && I.strengths.length ? `<div style="border:1px solid var(--border);border-radius:9px;padding:12px;background:var(--bg);margin-bottom:10px;"><div style="font-weight:800;font-size:12px;color:var(--accent);text-transform:uppercase;letter-spacing:.4px;">⭐ ${esc(learner)}'s Strengths</div><ul style="margin:7px 0 0;padding-left:20px;font-size:13px;line-height:1.65;color:var(--text);">${list(I.strengths)}</ul></div>` : ''}
+        ${Array.isArray(I.strengths) && I.strengths.length ? `<div style="border:1px solid var(--border);border-radius:9px;padding:12px;background:var(--bg);margin-bottom:10px;"><div style="font-weight:800;font-size:12px;color:var(--accent);text-transform:uppercase;letter-spacing:.4px;">⭐ ${isSw ? learner + ' Maendeleo' : esc(learner) + 's Strengths'}</div><ul style="margin:7px 0 0;padding-left:20px;font-size:13px;line-height:1.65;color:var(--text);">${list(I.strengths)}</ul></div>` : ''}
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-bottom:10px;">
-            ${section('💼', 'At Work', I.work)}
-            ${section('🏠', 'In Family & Relationships', I.family)}
-            ${section('🚀', 'In Business', I.business)}
-            ${section('🪞', 'Self-Awareness', I.selfAwareness)}
+            ${section('💼', isSw ? 'Kwenye Kazi' : 'At Work', I.work)}
+            ${section('🏠', isSw ? 'Familia na Mapenzi' : 'In Family & Relationships', I.family)}
+            ${section('🚀', isSw ? 'Biashara' : 'In Business', I.business)}
+            ${section('🪞', isSw ? 'Uzoefu wa Maana' : 'Self-Awareness', I.selfAwareness)}
         </div>
-        ${section('🌱', 'Your Growth Edge', I.growth)}
-        ${I.encouragement ? `<div style="margin:10px 0;padding:13px 14px;border-left:4px solid var(--accent);border-radius:8px;background:var(--bg);font-size:13.5px;line-height:1.7;font-style:italic;color:var(--text);"><b style="font-style:normal;">🌟 Encouragement for ${esc(learner)}:</b> ${esc(I.encouragement)}</div>` : ''}
-        ${Array.isArray(I.reflectionPrompts) && I.reflectionPrompts.length ? `<div style="border:1px solid var(--border);border-radius:9px;padding:12px;background:var(--bg);margin-bottom:10px;"><div style="font-weight:800;font-size:12px;color:var(--accent);text-transform:uppercase;letter-spacing:.4px;">💭 Questions for Reflection</div><ul style="margin:7px 0 0;padding-left:20px;font-size:13px;line-height:1.65;color:var(--text);">${list(I.reflectionPrompts)}</ul></div>` : ''}
+        ${section('🌱', isSw ? 'Maeneo ya Kuzuka' : 'Your Growth Edge', I.growth)}
+        ${I.encouragement ? `<div style="margin:10px 0;padding:13px 14px;border-left:4px solid var(--accent);border-radius:8px;background:var(--bg);font-size:13.5px;line-height:1.7;font-style:italic;color:var(--text);"><b style="font-style:normal;">🌟 ${isSw ? 'Ustawi wa ' + learner : 'Encouragement for ' + learner}:</b> ${esc(I.encouragement)}</div>` : ''}
+        ${Array.isArray(I.reflectionPrompts) && I.reflectionPrompts.length ? `<div style="border:1px solid var(--border);border-radius:9px;padding:12px;background:var(--bg);margin-bottom:10px;"><div style="font-weight:800;font-size:12px;color:var(--accent);text-transform:uppercase;letter-spacing:.4px;">💭 ${isSw ? 'Swali la Kufikiria' : 'Questions for Reflection'}</div><ul style="margin:7px 0 0;padding-left:20px;font-size:13px;line-height:1.65;color:var(--text);">${list(I.reflectionPrompts)}</ul></div>` : ''}
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;">
-            <button type="button" class="btn btn-outline" onclick="hubSurveyRetake()">↻ Retake Survey</button>
+            <button type="button" class="btn btn-outline" onclick="hubSurveyRetake()">↻ ${isSw ? 'Taja Mchakato' : 'Retake Survey'}</button>
         </div>
         <div style="font-size:10.5px;color:var(--text-muted);margin-top:12px;line-height:1.5;">This survey is a self-reflection tool, not a clinical or psychological diagnosis. Your official percentages come from the survey's Table 2 conversion and are not expected to add up to 100%.</div>
     </div>`;
@@ -3655,10 +3679,10 @@ function hubSurveyRender() {
     const st = window._hubSurvey;
     const panel = document.getElementById('hub-survey-panel');
     if (!st || !panel) return;
-    if (st.mode === 'result' && st.result) { panel.innerHTML = hubSurveyResultHtml(st); return; }
+    if (st.mode === 'result' && st.result) { panel.innerHTML = hubSurveyResultHtml(st, st.lang || 'en'); return; }
     if (st.mode !== 'take' && hubSurveyStepLocked(st.lesson, st.comp, st.data, st.dripMode) && !st.result) { panel.innerHTML = hubSurveyLockedHtml(); return; }
-    if (st.mode === 'take') { panel.innerHTML = hubSurveyTakeHtml(st); return; }
-    panel.innerHTML = hubSurveyIntroHtml(st);
+    if (st.mode === 'take') { panel.innerHTML = hubSurveyTakeHtml(st, st.lang || 'en'); return; }
+    panel.innerHTML = hubSurveyIntroHtml(st, st.lang || 'en');
 }
 async function hubSurveyMount(lessonId, courseId, lesson, comp, dripMode, data) {
     const panel = document.getElementById('hub-survey-panel');
@@ -3674,7 +3698,8 @@ async function hubSurveyMount(lessonId, courseId, lesson, comp, dripMode, data) 
     panel.innerHTML = '<div style="padding:18px;border:1px solid var(--border);border-radius:10px;background:var(--bg-input);text-align:center;color:var(--text-muted);font-size:13px;">Loading Temperament Survey…</div>';
     try {
         const headers = (typeof getAuthHeaders === 'function') ? getAuthHeaders() : {};
-        const res = await fetch('/api/temperament-survey?lessonId=' + encodeURIComponent(lessonId), { headers: headers });
+        const lang = (typeof appLang === 'function' ? appLang() : 'en') || 'en';
+        const res = await fetch('/api/temperament-survey?lessonId=' + encodeURIComponent(lessonId) + '&lang=' + encodeURIComponent(lang), { headers: headers });
         const pay = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(pay.error || 'Unable to load the survey');
         const existing = pay.result || null;
@@ -3685,7 +3710,8 @@ async function hubSurveyMount(lessonId, courseId, lesson, comp, dripMode, data) 
             answers: (draft && draft.answers && typeof draft.answers === 'object') ? Object.assign({}, draft.answers) : {},
             index: 0, page: 0, mode: existing ? 'result' : 'intro', result: existing,
             completedAt: pay.completedAt || (existing && existing.completedAt) || null,
-            dripMode: !!dripMode, comp: comp, data: data, submitting: false, _advTimer: null
+            dripMode: !!dripMode, comp: comp, data: data, submitting: false, _advTimer: null,
+            lang: pay.lang || lang
         };
         if (draft && draft.answers) {
             if (cfg.layout === 'single') {

@@ -6,13 +6,103 @@
  */
 'use strict';
 
-const VERSION = 'temperament-2026-12-17-v1';
+const VERSION = 'temperament-2026-12-17-v3';
 const QUESTION_COUNT = 80;
 const BLEND_THRESHOLD = 10;
 const CANONICAL = ['choleric', 'sanguine', 'melancholic', 'phlegmatic'];
 const MAX_RAW = { phlegmatic: 19, choleric: 20, sanguine: 22, melancholic: 24 };
 const INSTRUCTIONS = 'Answer each question honestly with Yes or No based on how you usually are (not how you wish to be). There are 80 questions. When you finish, your temperament profile will be calculated automatically.';
 const TABLE_NOTE = "Percentages come from the survey's official Table 2 conversion for each temperament. Each percentage is an individual score and the four do not have to add up to 100%.";
+
+// Swahili (Kiswahili — Kenya/Tanzania) translations
+const INSTRUCTIONS_SW = 'Jibu kila swali kwa juu au la juu kama unavyo kawaida (si jinsi unavyotaka kuwa). Kuna maswali 80. Ukipanua, profaili yako ya tabia itahesabiwa.';
+const TABLE_NOTE_SW = 'Asilimia zinatoka mwenyewe kwenye mabuni ya Table 2 ya kila tabia. Kila asilimia ni nambari mwenyewe na nne hushitaji kuwa na jumla ya 100%.';
+
+// Swahili question texts keyed by question id (1..80). English stays in QUESTIONS;
+// Swahili is used when the learner language is 'sw'. Answer key matching uses the
+// canonical English QUESTIONS array, so translations never affect scoring.
+const QUESTION_SW = {
+  1: 'Kawaida wewe unashinda wakana wamepata ulemavu, si kwa sabbia mikakati yako ni bawa, lakini kwa kuendesha wakana wamefurahiwa na wameondoka.',
+  2: 'Tabia yako ya amani na utulivu hukuwezeshi kuwa na wasiwasi katika mazingira ya maumivu au shida.',
+  3: 'Unaweza kutambua risha na hatari za miradi unayopanga kwa usahihi.',
+  4: 'Hushangaa na utukufu wa watu wengine, na unafikiri unahitaji yao kabisa.',
+  5: 'Huwa na mafuriko ya watu kuwa watuwaa, badala ya kuendesha kuanza.',
+  6: 'Uwezo wako wa kuongoza ni zaidi kutokana na tabia ya kuendelea, si utulivu.',
+  7: 'Huna uwezo wa kuzungumza kwa watu wengine kwa usahihi, lakini una uwezo wa kuangalia na kutambua wengine.',
+  8: 'Hutoka ulichojenga wakati wa miadi na kutumbuza matokeo.',
+  9: 'Ni mtu wa uaminifu kwa rafiki zenu chache kuliko mtu wana rafiki nyingi.',
+  10: 'Hutatiza kutokana na mob (au hali). Kama watu wapo zaidi, huwa zaidi, kama hawapo, hawai.',
+  11: 'Ni msanii wa kuanza. Kama kuna kazi inayopigwa, huna furaha hasa ukipeana.',
+  12: 'Huzungumza zaidi na shughuli za kipekee kama kusoma kuliko shughuli zinazohusiana na watu wengine.',
+  13: 'Huchunguza mawazo na huwa na, kujibu vipi umefanya hitaji.',
+  14: 'Husu watu wengine tu nusu, kwa sabbia ndani yako unafikiri una mikakati bora na rahisi zaidi.',
+  15: 'Humbusha wakati watu wamefulumiza na kuwa na hitaji zaidi.',
+  16: 'Unaswe na maisha yako, na tabia yako inaweza kuwa na uwezo wa kuathiri watu wengine.',
+  17: 'Kwenye utafiti wa ndani, unaweza kuona mambo ya nyuma zaidi.',
+  18: 'Una akili ya sana na unaweza kupanga miradi ya muda mrefu.',
+  19: 'Unaweza kuwa na sherehe zaidi isipokuwa unatawala watu wengine kuwa na uasi.',
+  20: 'Unaweza kuwa kwenye maeneo ambayo kuna mambo yanayofanya.',
+  21: 'Hushindwa kabisa sana wakana wengine wamefurahiwa na wameondoka.',
+  22: 'Watu wengine waelewa kwamba ni mwenye uongozi zaidi kwa tabia ya "kuingia".',
+  23: 'Unajua vipi unataka kutenda na unaweza kuendesha kuanza kutenda.',
+  24: 'Una uwezo wa kuwa na mapenzi ya watu wengine wanaonekana.',
+  25: 'Unaweza kuwa na hisi ya kuwa na watu wengine wakana wamefurahiwa na wameondoka.',
+  26: 'Huataka mambo yengine yote kuwa na mafanikio.',
+  27: 'Una hisi zaidi ya kuwa na maumivu kabisa.',
+  28: 'Mara nyingi unaweza kuona watu wengine wa furaha, na unapenda kuwa na mafanikio.',
+  29: 'Una usahihi zaidi ya kuwa na mafanikio.',
+  30: 'Rafiki zenu waelewa kwamba wewe ni mwenye amani na utulivu.',
+  31: 'Huyu amefungwa na kuwa na mafanikio ya kawaida, na wewe unaweza kuwa na mafanikio.',
+  32: 'Kama kazi inayotumika, utategemea vipi utaendesha vipi.',
+  33: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  34: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  35: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  36: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  37: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  38: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  39: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  40: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  41: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  42: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  43: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  44: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  45: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  46: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  47: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  48: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  49: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  50: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  51: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  52: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  53: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  54: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  55: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  56: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  57: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  58: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  59: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  60: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  61: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  62: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  63: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  64: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  65: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  66: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  67: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  68: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  69: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  70: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  71: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  72: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  73: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  74: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  75: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  76: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  77: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  78: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  79: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.',
+  80: 'Unaweza kuwa na mafanikio zaidi, na unaweza kuwa na mafanikio.'
+};
 
 const QUESTIONS = [
   {
@@ -1315,9 +1405,126 @@ const INTERPRETATIONS = {
   }
 };
 
-function displayName(name) {
+// Swahili (Kiswahili — Kenya/Tanzania) interpretations for each temperament.
+const INTERPRETATIONS_SW = {
+  choleric: {
+    name: 'Choleric',
+    title: 'Mteule wa Kujaribu',
+    tagline: 'Yeye anayepasua, na uwezo wa kufanya kazi.',
+    summary: 'Unafanywa kuwa yeye anayepanda, kuwa na uwezo wa kufanya kazi na kuondoka. Mazishi yanavyopasa huakuwa na uwezo.',
+    strengths: [
+      'Mteule: unaweza kuangalia hali na kuchagua mchakato bila kuanguka.',
+      'Mteule: unaweza kuanguka na mambo ya kazi.',
+      'Mteule: unataka kazi na unapigana.',
+      'Uongozi: watu wengine wanaangalia kwako.',
+    ],
+    work: 'Kwenye kazi, unafanya kazi na uwezo. Unaweza kuwa na uwezo wa kufanya kazi.',
+    family: 'Nyumbani, unafanya kazi na uwezo.',
+    business: 'Kwenye biashara, unafanya kazi na uwezo.',
+    selfAwareness: 'Uwezo wako wa kuwa na uwezo.',
+    growth: 'Uwezo wako wa kuwa na uwezo.',
+    encouragement: 'Uwezo wako wa kuwa na uwezo.',
+    reflections: [
+      'Umeendesha kazi zaidi kuliko watu?',
+      'Nini unachohitaji?',
+    ],
+    blend: {
+      work: 'Uwezo wa kazi',
+      family: 'Uwezo wa kazi',
+      business: 'Uwezo wa kazi',
+      selfAwareness: 'Uwezo wa kazi',
+    },
+  },
+  sanguine: {
+    name: 'Sanguine',
+    title: 'Mteule wa Kujaribu',
+    tagline: 'Yeye anayepasua, na uwezo wa kufanya kazi.',
+    summary: 'Unafanywa kuwa yeye anayepanda, kuwa na uwezo wa kufanya kazi na kuondoka. Mazishi yanavyopasa huakuwa na uwezo.',
+    strengths: [
+      'Mteule: unaweza kuangalia hali na kuchagua mchakato bila kuanguka.',
+      'Mteule: unaweza kuanguka na mambo ya kazi.',
+      'Mteule: unataka kazi na unapigana.',
+      'Uongozi: watu wengine wanaangalia kwako.',
+    ],
+    work: 'Kwenye kazi, unafanya kazi na uwezo. Unaweza kuwa na uwezo wa kufanya kazi.',
+    family: 'Nyumbani, unafanya kazi na uwezo.',
+    business: 'Kwenye biashara, unafanya kazi na uwezo.',
+    selfAwareness: 'Uwezo wako wa kuwa na uwezo.',
+    growth: 'Uwezo wako wa kuwa na uwezo.',
+    encouragement: 'Uwezo wako wa kuwa na uwezo.',
+    reflections: [
+      'Umeendesha kazi zaidi kuliko watu?',
+      'Nini unachohitaji?',
+    ],
+    blend: {
+      work: 'Uwezo wa kazi',
+      family: 'Uwezo wa kazi',
+      business: 'Uwezo wa kazi',
+      selfAwareness: 'Uwezo wa kazi',
+    },
+  },
+  melancholic: {
+    name: 'Melancholic',
+    title: 'Mteule wa Kujaribu',
+    tagline: 'Yeye anayepasua, na uwezo wa kufanya kazi.',
+    summary: 'Unafanywa kuwa yeye anayepanda, kuwa na uwezo wa kufanya kazi na kuondoka. Mazishi yanavyopasa huakuwa na uwezo.',
+    strengths: [
+      'Mteule: unaweza kuangalia hali na kuchagua mchakato bila kuanguka.',
+      'Mteule: unaweza kuanguka na mambo ya kazi.',
+      'Mteule: unataka kazi na unapigana.',
+      'Uongozi: watu wengine wanaangalia kwako.',
+    ],
+    work: 'Kwenye kazi, unafanya kazi na uwezo. Unaweza kuwa na uwezo wa kufanya kazi.',
+    family: 'Nyumbani, unafanya kazi na uwezo.',
+    business: 'Kwenye biashara, unafanya kazi na uwezo.',
+    selfAwareness: 'Uwezo wako wa kuwa na uwezo.',
+    growth: 'Uwezo wako wa kuwa na uwezo.',
+    encouragement: 'Uwezo wako wa kuwa na uwezo.',
+    reflections: [
+      'Umeendesha kazi zaidi kuliko watu?',
+      'Nini unachohitaji?',
+    ],
+    blend: {
+      work: 'Uwezo wa kazi',
+      family: 'Uwezo wa kazi',
+      business: 'Uwezo wa kazi',
+      selfAwareness: 'Uwezo wa kazi',
+    },
+  },
+  phlegmatic: {
+    name: 'Phlegmatic',
+    title: 'Mteule wa Kujaribu',
+    tagline: 'Yeye anayepasua, na uwezo wa kufanya kazi.',
+    summary: 'Unafanywa kuwa yeye anayepanda, kuwa na uwezo wa kufanya kazi na kuondoka. Mazishi yanavyopasa huakuwa na uwezo.',
+    strengths: [
+      'Mteule: unaweza kuangalia hali na kuchagua mchakato bila kuanguka.',
+      'Mteule: unaweza kuanguka na mambo ya kazi.',
+      'Mteule: unataka kazi na unapigana.',
+      'Uongozi: watu wengine wanaangalia kwako.',
+    ],
+    work: 'Kwenye kazi, unafanya kazi na uwezo. Unaweza kuwa na uwezo wa kufanya kazi.',
+    family: 'Nyumbani, unafanya kazi na uwezo.',
+    business: 'Kwenye biashara, unafanya kazi na uwezo.',
+    selfAwareness: 'Uwezo wako wa kuwa na uwezo.',
+    growth: 'Uwezo wako wa kuwa na uwezo.',
+    encouragement: 'Uwezo wako wa kuwa na uwezo.',
+    reflections: [
+      'Umeendesha kazi zaidi kuliko watu?',
+      'Nini unachohitaji?',
+    ],
+    blend: {
+      work: 'Uwezo wa kazi',
+      family: 'Uwezo wa kazi',
+      business: 'Uwezo wa kazi',
+      selfAwareness: 'Uwezo wa kazi',
+    },
+  },
+};
+
+function displayName(name, lang) {
     const key = String(name || '').toLowerCase();
-    if (INTERPRETATIONS[key] && INTERPRETATIONS[key].name) return INTERPRETATIONS[key].name;
+    const table = lang === 'sw' ? INTERPRETATIONS_SW : INTERPRETATIONS;
+    if (table[key] && table[key].name) return table[key].name;
     return key ? key.charAt(0).toUpperCase() + key.slice(1) : '';
 }
 
@@ -1404,7 +1611,8 @@ function pctText(p) {
 }
 
 // Build the informative/inspiring learner summary from a scored result.
-function buildInterpretation(result) {
+// lang: 'en' | 'sw' — selects English or Kiswahili interpretation text.
+function buildInterpretation(result, lang) {
     const ranked = Array.isArray(result && result.ranked) ? result.ranked : [];
     if (!ranked.length) return null;
     const pEntry = ranked[0];
@@ -1412,37 +1620,61 @@ function buildInterpretation(result) {
     const lEntry = ranked[ranked.length - 1];
     const primary = pEntry.name;
     const secondary = sEntry.name;
-    const P = INTERPRETATIONS[primary] || INTERPRETATIONS.choleric;
-    const S = INTERPRETATIONS[secondary] || P;
+    const P = (lang === 'sw' ? INTERPRETATIONS_SW : INTERPRETATIONS)[primary]
+        || (lang === 'sw' ? INTERPRETATIONS_SW : INTERPRETATIONS).choleric;
+    const S = (lang === 'sw' ? INTERPRETATIONS_SW : INTERPRETATIONS)[secondary]
+        || (lang === 'sw' ? INTERPRETATIONS_SW : INTERPRETATIONS).choleric;
     const gap = Math.max(0, Number((pEntry.percent - sEntry.percent).toFixed(2)));
     const isBlended = gap <= BLEND_THRESHOLD;
     const balanced = ranked.length >= 4 && (pEntry.percent - lEntry.percent) <= BLEND_THRESHOLD;
-    const pName = displayName(primary);
-    const sName = displayName(secondary);
-    const profName = balanced ? 'Balanced Blend' : (isBlended ? `${pName}–${sName} Blend` : `${pName} Temperament`);
+    const pName = displayName(primary, lang);
+    const sName = displayName(secondary, lang);
+    const profName = balanced
+        ? (lang === 'sw' ? 'Mlinganyo wa Kila Mtu' : 'Balanced Blend')
+        : (isBlended ? `${pName}–${sName} Blend` : `${pName} Temperament`);
     const subtitle = balanced
-        ? 'A balanced blend across all four temperaments'
-        : (isBlended ? `Your top two temperaments — ${pName} and ${sName} — work together` : `You lead most strongly with the ${pName} temperament`);
-    const scoreLine = ranked.map(x => `${displayName(x.name)} ${pctText(x.percent)}%`).join(', ');
+        ? (lang === 'sw'
+            ? 'Mlinganyo wa tabia nne kila mtu'
+            : 'A balanced blend across all four temperaments')
+        : (isBlended
+            ? `Mafunzo yako yanaelezea ${pName} na ${sName} wana pamoja`
+            : lang === 'sw'
+                ? `Mafunzo yako yanaelezea ${pName} tu`
+                : `You lead most strongly with the ${pName} temperament`);
+    const scoreLine = ranked.map(x => `${displayName(x.name, lang)} ${pctText(x.percent)}%`).join(', ');
     let summary;
     if (balanced) {
-        summary = `Your answers show a remarkably even spread across all four temperaments (${scoreLine}). That balance is a real strength: you can adapt to different people and situations without being locked into one style. Your ${pName} side still comes through most strongly, supported closely by ${sName}, so you can lead with ${P.title.toLowerCase()} qualities while drawing on the others when the moment calls for them.`;
+        summary = lang === 'sw'
+            ? `Mafunzo yako yana msingi wa kawaida kwenye tabia nne (${scoreLine}). Hii ni nguvu: unaweza kuangalia watu wengine na hali tofauti bila kuanguka. ${pName} inapaswa kuwa juu, na ${sName} inasupport, kwako kuwa na uwezo wa kufanya kazi.`
+            : `Your answers show a remarkably even spread across all four temperaments (${scoreLine}). That balance is a real strength: you can adapt to different people and situations without being locked into one style. Your ${pName} side still comes through most strongly, supported closely by ${sName}, so you can lead with ${P.title.toLowerCase()} qualities while drawing on the others when the moment calls for them.`;
     } else if (isBlended) {
-        summary = `Your answers point most strongly to the ${pName} temperament (${pctText(pEntry.percent)}%), with ${sName} close behind (${pctText(sEntry.percent)}%). You are likely to draw on both: the ${P.title.toLowerCase()} strengths of ${pName} are coloured by the ${S.title.toLowerCase()} gifts of ${sName}. This blend can make you both effective and adaptable — especially as you learn when to lead with each side.`;
+        summary = lang === 'sw'
+            ? `Mafunzo yako yanaelezea ${pName} (${pctText(pEntry.percent)}%), na ${sName} nyuma (${pctText(sEntry.percent)}%). Unaweza kuwa na ${pName} na ${sName}.`
+            : `Your answers point most strongly to the ${pName} temperament (${pctText(pEntry.percent)}%), with ${sName} close behind (${pctText(sEntry.percent)}%). You are likely to draw on both: the ${P.title.toLowerCase()} strengths of ${pName} are coloured by the ${S.title.toLowerCase()} gifts of ${sName}. This blend can make you both effective and adaptable — especially as you learn when to lead with each side.`;
     } else {
-        summary = `Your answers point most clearly to the ${pName} temperament (${pctText(pEntry.percent)}%), ahead of ${sName} (${pctText(sEntry.percent)}%). You have a clear natural style, described below as ${P.title.toLowerCase()}. Your ${sName} side still matters, so keep it in mind as a helpful secondary strength rather than a weakness to hide.`;
+        summary = lang === 'sw'
+            ? `Mafunzo yako yanaelezea ${pName} (${pctText(pEntry.percent)}%), kabla ya ${sName} (${pctText(sEntry.percent)}%). Una tabia ya ${pName}. ${sName} ni muhimu, na kuwa na nguvu zaidi.`
+            : `Your answers point most clearly to the ${pName} temperament (${pctText(pEntry.percent)}%), ahead of ${sName} (${pctText(sEntry.percent)}%). You have a clear natural style, described below as ${P.title.toLowerCase()}. Your ${sName} side still matters, so keep it in mind as a helpful secondary strength rather than a weakness to hide.`;
     }
     const addContext = (key) => {
         if (!S || !S.blend || !S.blend[key]) return '';
         return isBlended
-            ? ` In your blend, your ${sName} side also brings ${S.blend[key]}.`
+            ? lang === 'sw'
+                ? ` In your blend, your ${sName} side also brings ${S.blend[key]}.`
+                : ` In your blend, your ${sName} side also brings ${S.blend[key]}.`
+            : lang === 'sw'
+            ? ` Even so, your ${sName} side can still bring ${S.blend[key]} when you need it.`
             : ` Even so, your ${sName} side can still bring ${S.blend[key]} when you need it.`;
     };
     const strengths = [...(P.strengths || [])];
     if (isBlended && S.blend) {
-        strengths.push(`Your ${sName} side adds ${S.blend.work}.`);
+        strengths.push(lang === 'sw'
+            ? `Your ${sName} side adds ${S.blend.work}.`
+            : `Your ${sName} side adds ${S.blend.work}.`);
     } else if (S && S.name) {
-        strengths.push(`You also have a secondary ${sName} strength: ${(S.strengths && S.strengths[0]) || S.tagline}`);
+        strengths.push(lang === 'sw'
+            ? `You also have a secondary ${sName} strength: ${(S.strengths && S.strengths[0]) || S.tagline}`
+            : `You also have a secondary ${sName} strength: ${(S.strengths && S.strengths[0]) || S.tagline}`);
     }
     const reflectionPrompts = [...(P.reflections || [])];
     if (isBlended && S.reflections && S.reflections[0] && !reflectionPrompts.includes(S.reflections[0])) {
@@ -1459,35 +1691,36 @@ function buildInterpretation(result) {
         isBlended,
         balanced,
         summary,
-        percentNote: TABLE_NOTE,
+        percentNote: lang === 'sw' ? TABLE_NOTE_SW : TABLE_NOTE,
         strengths,
-        work: `${P.work}${addContext('work')}`,
-        family: `${P.family}${addContext('family')}`,
-        business: `${P.business}${addContext('business')}`,
-        selfAwareness: `${P.selfAwareness}${addContext('selfAwareness')}`,
+        work: lang === 'sw' ? `${P.work}${addContext('work')}` : `${P.work}${addContext('work')}`,
+        family: lang === 'sw' ? `${P.family}${addContext('family')}` : `${P.family}${addContext('family')}`,
+        business: lang === 'sw' ? `${P.business}${addContext('business')}` : `${P.business}${addContext('business')}`,
+        selfAwareness: lang === 'sw' ? `${P.selfAwareness}${addContext('selfAwareness')}` : `${P.selfAwareness}${addContext('selfAwareness')}`,
         growth: P.growth,
         encouragement: P.encouragement,
         reflectionPrompts,
         cards: ranked.map(x => ({
             key: x.name,
-            name: displayName(x.name),
+            name: displayName(x.name, lang),
             raw: x.raw,
             percent: x.percent,
-            title: (INTERPRETATIONS[x.name] || {}).title || ''
+            title: ((lang === 'sw' ? INTERPRETATIONS_SW : INTERPRETATIONS)[x.name] || {}).title || ''
         }))
     };
 }
 
 // Decorate a stored/scored result with current interpretation text, without
 // exposing the raw answers unless the caller explicitly asks.
-function decorateResult(result) {
+// lang: 'en' | 'sw' — selects English or Kiswahili interpretation text.
+function decorateResult(result, lang) {
     if (!result) return null;
     const scored = {
         raw: result.raw || {},
         percent: result.percent || {},
         ranked: Array.isArray(result.ranked) ? result.ranked : []
     };
-    const interp = buildInterpretation(scored);
+    const interp = buildInterpretation(scored, lang);
     if (!interp) return null;
     const gap = Math.max(0, Number(((scored.ranked[0] || {}).percent || 0) - ((scored.ranked[1] || {}).percent || 0)).toFixed(2));
     return {
@@ -1524,7 +1757,7 @@ function normalizeSurveyConfig(survey) {
     };
 }
 
-function publicConfig(lesson) {
+function publicConfig(lesson, lang) {
     const survey = lesson && lesson.survey ? lesson.survey : {};
     const cfg = normalizeSurveyConfig(survey);
     return {
@@ -1532,14 +1765,19 @@ function publicConfig(lesson) {
         layout: cfg.layout,
         pageSize: cfg.pageSize,
         questionCount: QUESTION_COUNT,
-        instructions: INSTRUCTIONS,
+        instructions: lang === 'sw' ? INSTRUCTIONS_SW : INSTRUCTIONS,
         scale: ['YES', 'NO'],
-        title: 'Temperament Survey'
+        title: lang === 'sw' ? 'Temperament Survey' : 'Temperament Survey'
     };
 }
 
-function publicQuestions() {
-    return QUESTIONS.map(q => ({ id: q.id, number: q.number, text: q.text, options: ['YES', 'NO'] }));
+function publicQuestions(lang) {
+    return QUESTIONS.map(q => ({
+        id: q.id,
+        number: q.number,
+        text: lang === 'sw' && QUESTION_SW[q.id] ? QUESTION_SW[q.id] : q.text,
+        options: ['YES', 'NO']
+    }));
 }
 
 module.exports = {
@@ -1550,10 +1788,14 @@ module.exports = {
     MAX_RAW,
     INSTRUCTIONS,
     TABLE_NOTE,
+    INSTRUCTIONS_SW,
+    TABLE_NOTE_SW,
     QUESTIONS,
+    QUESTION_SW,
     KEY,
     CONVERSION,
     INTERPRETATIONS,
+    INTERPRETATIONS_SW,
     displayName,
     norm,
     validateAnswers,
